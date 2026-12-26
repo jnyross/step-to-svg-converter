@@ -110,11 +110,41 @@ describe('svgExporter', () => {
       expect(svg).toContain('STEP to SVG Profile Export');
     });
 
+    const readDescription = (filename: string) => {
+      const svg = exportToSvg([mockProfile], DEFAULT_SVG_CONFIG, filename);
+      const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+      expect(doc.querySelector('parsererror')).toBeNull();
+      const description = doc.querySelector('metadata > description');
+      expect(description?.childElementCount).toBe(0);
+      return description?.textContent;
+    };
+
+    it.each([
+      ['an ampersand', 'A&B.step'],
+      ['Unicode and apostrophes', "O'Brien – 部品 🛠.stp"],
+      ['literal entity references', 'A&amp;B &#65;.step'],
+      ['XML delimiters', '"<part>" ]]>.step'],
+      ['element-like text', 'part<extra/>.step'],
+      ['whitespace', 'tab\tline\nreturn\r\n.step']
+    ])('round-trips %s as plain text in SVG metadata', (_, filename) => {
+      expect(readDescription(filename)).toBe(
+        `Generated profiles from ${filename} for Shaper Origin CNC`
+      );
+    });
+
+    it('replaces only characters forbidden in XML 1.0', () => {
+      const filename = 'a\u0000\u000B\u001Fb\uD800c\uDC00d\uFFFE\uFFFF.step';
+      expect(readDescription(filename)).toBe(
+        'Generated profiles from a\uFFFD\uFFFD\uFFFDb\uFFFDc\uFFFDd\uFFFD\uFFFD.step for Shaper Origin CNC'
+      );
+    });
+
     it('should exclude metadata when disabled', () => {
       const configWithoutMetadata = { ...DEFAULT_SVG_CONFIG, includeMetadata: false };
-      const svg = exportToSvg([mockProfile], configWithoutMetadata, 'test.step');
+      const svg = exportToSvg([mockProfile], configWithoutMetadata, 'A&B.step');
       
       expect(svg).not.toContain('<metadata>');
+      expect(svg).toBe(exportToSvg([mockProfile], configWithoutMetadata));
     });
 
     it('should apply correct colors', () => {
