@@ -11,26 +11,32 @@ function sameEndpoint(a: Vector2, b: Vector2) {
 
 const tooComplex = 'Section too complex. Use fewer solids or a larger tolerance.';
 
-// A circular arc may start at any angle. Split it at its extrema in the
-// drawing frame, so the exported width and height include those points.
-function arcParameters(curve: Curve, u: Vector3, tolerance: number, budget: number) {
+// A circular or elliptical arc may start at any angle. Split it at both
+// drawing axes' extrema so the guides include the actual width and height.
+function arcParameters(oc: OpenCascade, curve: Curve, u: Vector3, v: Vector3, tolerance: number, budget: number) {
+  const type = curve.GetType();
+  const { GeomAbs_Circle, GeomAbs_Ellipse } = oc.GeomAbs_CurveType;
+  if (type !== GeomAbs_Circle && type !== GeomAbs_Ellipse) return;
   return withHandles(own => {
-    const circle = own(curve.Circle());
-    const frame = own(circle.Position());
+    const arc = own(type === GeomAbs_Circle ? curve.Circle() : curve.Ellipse());
+    const rx = 'Radius' in arc ? arc.Radius() : arc.MajorRadius();
+    const ry = 'Radius' in arc ? rx : arc.MinorRadius();
+    const frame = own(arc.Position());
     const x = own(frame.XDirection()), y = own(frame.YDirection());
-    const project = (axis: typeof x) => u.x * axis.X() + u.y * axis.Y() + u.z * axis.Z();
-    const phase = Math.atan2(project(y), project(x));
     const first = curve.FirstParameter(), last = curve.LastParameter();
-    const quadrant = Math.PI / 2;
-    // Chord deviation is 2r sin²(angle / 4). Keep at least 16 segments per quadrant.
-    const step = Math.min(quadrant / 16, 4 * Math.asin(Math.sqrt(Math.min(1, tolerance / (2 * circle.Radius())))));
-    if (!(step > 0 && last > first && last - first <= 2 * Math.PI + 1e-8)) throw new Error(ambiguous);
-    const start = phase + quadrant * Math.floor((first - phase) / quadrant);
-    const ends = [];
-    for (let k = 1; k <= 4; k++) {
-      const angle = start + k * quadrant;
-      if (angle > first + 1e-10 && angle < last - 1e-10) ends.push(angle);
+    // Chord deviation is at most 2 * major radius * sin²(angle / 4).
+    const step = Math.min(Math.PI / 32, 4 * Math.asin(Math.sqrt(Math.min(1, tolerance / (2 * rx)))));
+    if (!(step > 0 && ry > 0 && last > first && last - first <= 2 * Math.PI + 1e-8)) throw new Error(ambiguous);
+    const ends: number[] = [];
+    for (const axis of [u, v]) {
+      const project = (d: typeof x) => axis.x * d.X() + axis.y * d.Y() + axis.z * d.Z();
+      const phase = Math.atan2(ry * project(y), rx * project(x));
+      const start = phase + Math.PI * Math.floor((first - phase) / Math.PI);
+      for (const angle of [start + Math.PI, start + 2 * Math.PI]) {
+        if (angle > first + 1e-10 && angle < last - 1e-10) ends.push(angle);
+      }
     }
+    ends.sort((a, b) => a - b);
     const angles = [first];
     for (const b of [...ends, last]) {
       const a = angles[angles.length - 1];
@@ -64,8 +70,7 @@ export function extractProfile(oc: OpenCascade, { bodies }: SolidModel, config: 
         const reverse = direction === oc.TopAbs_Orientation.TopAbs_REVERSED;
         if (!reverse && direction !== oc.TopAbs_Orientation.TopAbs_FORWARD) throw new Error(ambiguous);
         const curve = take(new oc.BRepAdaptor_Curve_2(edge));
-        const angles = curve.GetType() === oc.GeomAbs_CurveType.GeomAbs_Circle
-          ? arcParameters(curve, u, tolerance, remaining) : undefined;
+        const angles = arcParameters(oc, curve, u, v, tolerance, remaining);
         const samples = angles ? undefined :
           take(new oc.GCPnts_QuasiUniformDeflection_2(curve, tolerance, oc.GeomAbs_Shape.GeomAbs_C1));
         if (samples && !samples.IsDone()) throw new Error(ambiguous);
@@ -112,13 +117,17 @@ export function extractProfile(oc: OpenCascade, { bodies }: SolidModel, config: 
     const height = normal.dot(point);
     bodies.forEach(({ shape, bounds: { min, max } }) => withHandles(keep => {
       // The projection of a box onto the normal can rule out a body. Only
-      // the solid can establish material. Use the actual limits, without
-      // growing them by the kernel's tolerance for near-coincident faces.
+      // the solid can establish material. STEP decimal conversion can put
+      // a nominal 20 mm face at 19.9999999999962. Keep the actual limits
+      // and their 10-decimal equivalents eligible for the kernel, without
+      // expanding an exact face or moving the requested plane.
       const project = (a: typeof min, b: typeof min) =>
         normal.x * (normal.x < 0 ? b.x : a.x) +
         normal.y * (normal.y < 0 ? b.y : a.y) +
         normal.z * (normal.z < 0 ? b.z : a.z);
-      if (height < project(min, max) || height > project(max, min)) return;
+      const lo = project(min, max), hi = project(max, min);
+      if ((height < lo && height < Number(lo.toFixed(10))) ||
+          (height > hi && height > Number(hi.toFixed(10)))) return;
 
       const common = keep(new oc.BRepAlgoAPI_Common_3(shape, tool));
       if (!common.IsDone()) throw new Error(ambiguous);

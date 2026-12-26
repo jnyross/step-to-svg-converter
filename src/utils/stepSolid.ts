@@ -1,6 +1,6 @@
 import { Vector3 } from 'three';
 import { BoundingBox } from '../types';
-import type { Box, OpenCascade, Owned, Shape, ShapeRepresentation } from '../types/opencascade';
+import type { Box, OpenCascade, Owned, Shape, ShapeRepresentation, StepModel } from '../types/opencascade';
 import { calculateBoundingBox, stepBytes, validateStepFile } from './stepParser';
 
 // Embind objects own native allocations. Release temporaries in reverse order,
@@ -30,7 +30,7 @@ const invalidUnits = 'Expected one explicit STEP length unit per 3D representati
 // The reader can silently default to millimetres even if the length unit is
 // unassigned or names a different physical quantity. Inspect the units the
 // representation actually references, including the SI base of inch files.
-function checkUnits(oc: OpenCascade, representation: ShapeRepresentation) {
+function checkUnits(oc: OpenCascade, representation: ShapeRepresentation, model: StepModel, lengthsById: Set<number>) {
   withHandles(own => {
     const handle = own(representation.ContextOfItems());
     if (handle.IsNull()) throw new Error(invalidUnits);
@@ -44,6 +44,8 @@ function checkUnits(oc: OpenCascade, representation: ShapeRepresentation) {
       if (unit instanceof oc.StepBasic_ConversionBasedUnitAndLengthUnit) {
         const measure = own(unit.ConversionFactor());
         if (measure.IsNull()) throw new Error(invalidUnits);
+        const label = model.IdentLabel(own(new oc.Handle_Standard_Transient_2(measure.get())));
+        if (!lengthsById.has(label)) throw new Error(invalidUnits);
         const factor = measure.get().ValueComponent();
         const base = own(own(measure.get().UnitComponent()).NamedUnit());
         if (!(factor > 0) || !Number.isFinite(factor) || base.IsNull()) throw new Error(invalidUnits);
@@ -125,10 +127,24 @@ export function stepInput(source: Uint8Array) {
   const content = new TextDecoder().decode(data);
   if (!validateStepFile(content)) throw new Error('Invalid STEP file format');
   if (!/GLOBAL_UNIT_ASSIGNED_CONTEXT/i.test(content)) throw new Error(invalidUnits);
-  return { data };
+  // The binding exposes the conversion value and base unit but cannot read
+  // the measure's type name. Accept either an explicit length entity or a
+  // typed LENGTH_MEASURE in a generic entity. Skip all quoted strings.
+  const lengthsById = new Set<number>();
+  if (/CONVERSION_BASED_UNIT/i.test(content)) {
+    const records = /'[^']*'|#(\d{1,10})\s*=\s*(LENGTH_)?MEASURE_WITH_UNIT\s*\(\s*([A-Z_]+)?/gi;
+    let record;
+    while ((record = records.exec(content))) {
+      const [, id, explicit, type] = record;
+      if (id && (type ? /^(POSITIVE_|NON_NEGATIVE_)?LENGTH_MEASURE$/i.test(type) : explicit)) {
+        lengthsById.add(Number(id));
+      }
+    }
+  }
+  return { data, lengthsById };
 }
 
-export function readSolid(oc: OpenCascade, { data }: ReturnType<typeof stepInput>) {
+export function readSolid(oc: OpenCascade, { data, lengthsById }: ReturnType<typeof stepInput>) {
   // A short, fixed MEMFS name also avoids passing user filenames to the binding.
   const path = 's.step';
   oc.FS.writeFile(path, data);
@@ -141,15 +157,27 @@ export function readSolid(oc: OpenCascade, { data }: ReturnType<typeof stepInput
       // A nominally successful read can still contain invalid coordinates
       // or unit definitions. Do not let the translator guess missing values.
       const model = own(reader.StepModel()).get();
+      const check = own(model.GlobalCheck(true));
+      if (!check.IsNull() && check.get().HasFailed()) throw new Error(unsupported);
+      // Unknown entities can be recorded only as load warnings on the model.
+      const protocol = own(own(model.GTool()).get().Protocol()).get();
       const count = model.NbEntities();
       let representations = 0;
       for (let i = 1; i <= count; i++) {
         if (model.IsErrorEntity(i) || model.IsUnknownEntity(i)) throw new Error(unsupported);
         const value = model.Value(i);
         try {
+          if (value.IsNull() || protocol.IsUnknownEntity(value)) throw new Error(unsupported);
           const entity = value.get();
+          if (entity instanceof oc.StepGeom_Direction) {
+            const count = entity.NbDirectionRatios();
+            if (count !== 2 && count !== 3) throw new Error(unsupported);
+            const magnitude = Math.hypot(entity.DirectionRatiosValue(1), entity.DirectionRatiosValue(2),
+              count === 3 ? entity.DirectionRatiosValue(3) : 0);
+            if (!Number.isFinite(magnitude) || !magnitude) throw new Error(unsupported);
+          }
           if (entity instanceof oc.StepShape_ShapeRepresentation) {
-            checkUnits(oc, entity);
+            checkUnits(oc, entity, model, lengthsById);
             representations++;
           }
         } finally {

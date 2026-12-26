@@ -6,15 +6,16 @@ interface Point extends Owned {
   X(): number; Y(): number; Z(): number;
   Transform(transform: Owned): void;
 }
+interface Conic extends Owned {
+  Position(): Owned & { XDirection(): Point; YDirection(): Point };
+}
 export interface Curve extends Owned {
   GetType(): EnumValue;
   FirstParameter(): number;
   LastParameter(): number;
   Value(parameter: number): Point;
-  Circle(): Owned & {
-    Radius(): number;
-    Position(): Owned & { XDirection(): Point; YDirection(): Point };
-  };
+  Circle(): Conic & { Radius(): number };
+  Ellipse(): Conic & { MajorRadius(): number; MinorRadius(): number };
 }
 export interface Shape extends Owned {
   clone(): Shape;
@@ -34,14 +35,18 @@ export interface ShapeRepresentation {
     UnitsValue(index: number): Handle<unknown>;
   }>;
 }
+export interface StepModel {
+  NbEntities(): number;
+  GlobalCheck(load: boolean): Handle<{ HasFailed(): boolean }>;
+  GTool(): Handle<{ Protocol(): Handle<{ IsUnknownEntity(item: Handle<unknown>): boolean }> }>;
+  IdentLabel(item: Handle<unknown>): number;
+  Value(index: number): Handle<unknown>;
+  IsErrorEntity(index: number): boolean;
+  IsUnknownEntity(index: number): boolean;
+}
 interface Reader extends Owned {
   ReadFile(name: string): EnumValue;
-  StepModel(): Handle<{
-    NbEntities(): number;
-    Value(index: number): Handle<unknown>;
-    IsErrorEntity(index: number): boolean;
-    IsUnknownEntity(index: number): boolean;
-  }>;
+  StepModel(): Handle<StepModel>;
   NbRootsForTransfer(): number;
   TransferRoots(): number;
   WS(): Handle<{
@@ -69,6 +74,8 @@ export interface OpenCascade {
   IFSelect_ReturnStatus: { IFSelect_RetDone: EnumValue };
   STEPControl_Reader_1: new () => Reader;
   StepShape_ShapeRepresentation: new () => ShapeRepresentation;
+  StepGeom_Direction: new () => { NbDirectionRatios(): number; DirectionRatiosValue(index: number): number };
+  Handle_Standard_Transient_2: new (entity: object) => Handle<unknown>;
   StepBasic_SiUnitAndLengthUnit: new () => { Name(): EnumValue };
   StepBasic_SiUnitName: { StepBasic_sunMetre: EnumValue };
   StepBasic_ConversionBasedUnitAndLengthUnit: new () => {
@@ -104,7 +111,7 @@ export interface OpenCascade {
   BRepBuilderAPI_MakeFace_3: new (plane: Owned) => Owned & { IsDone(): boolean; Face(): Shape };
   BRepAlgoAPI_Common_3: new (solid: Shape, plane: Shape) => Owned & { IsDone(): boolean; Shape(): Shape };
   BRepTools_WireExplorer_3: new (wire: Shape, face: Shape) => Explorer;
-  GeomAbs_CurveType: { GeomAbs_Circle: EnumValue };
+  GeomAbs_CurveType: { GeomAbs_Circle: EnumValue; GeomAbs_Ellipse: EnumValue };
   BRepAdaptor_Curve_2: new (edge: Shape) => Curve;
   GeomAbs_Shape: { GeomAbs_C1: EnumValue };
   GCPnts_QuasiUniformDeflection_2: new (curve: Owned, deflection: number, continuity: EnumValue) =>

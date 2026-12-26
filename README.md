@@ -31,7 +31,7 @@ npm start
 
 1. Select a STEP file. Check the loaded filename and the 3D preview. If a replacement fails, the previous part stays loaded.
 2. Choose a cutting plane. XY, XZ and YZ use absolute Z, Y and X positions in millimetres. A custom position is a signed distance from the model centre along the normalized normal.
-3. Select **Extract Profile** and check the contours, net area and perimeter. Moving the plane clears the section. Empty planes, point or edge contact and ambiguous seams do not produce a profile.
+3. Select **Extract Profile** and check the contours, net area and perimeter. Moving the plane clears the section. Empty planes, contact only at a point or edge, and ambiguous seams do not produce a profile.
 4. Check units, scale and precision before selecting **Export SVG**. Each file covers the current plane, including holes and disjoint regions. If rounding closes a gap or collapses a path, increase precision.
 
 ## Development
@@ -56,7 +56,7 @@ npm run validate   # Run all checks (types, tests, e2e)
 
 ### STEP File Support
 
-Open CASCADE reads the file locally in a worker. The first upload loads the bundled WebAssembly kernel (about 66 MB before compression). The preview is a tessellation of the placed solids. The section comes directly from intersecting the solids with a plane, independent of preview resolution.
+Open CASCADE reads the file locally in a worker. The first file that passes initial validation loads the bundled WebAssembly kernel (about 66 MB before compression). The preview is a tessellation of the placed solids. The section comes directly from intersecting the solids with a plane, independent of preview resolution.
 
 - Use closed, valid solids with one explicit length unit per 3D representation. SI lengths and conversions based directly on SI lengths, including inches, are converted to millimetres. Disjoint solids are supported, including an island inside a hole.
 - Sheets, loose geometry, incomplete transfers, touching and overlapping bodies are unsupported. Some otherwise valid STEP files cannot be transferred by the bundled kernel.
@@ -65,7 +65,7 @@ Open CASCADE reads the file locally in a worker. The first upload loads the bund
 
 ### SVG Export Features
 
-- The named planes map the first axis to the right and the second upward. SVG coordinates account for the downward screen axis.
+- The named planes map the first axis to the right and the second upward. A custom plane uses a right-handed frame with its normal facing the viewer. Its horizontal axis follows the projection of X, or Y when the normal is close to X. SVG coordinates account for the downward screen axis.
 - Area and length describe the CAD section. Width and height describe the sampled guides. Curved edges become line segments at the selected tolerance (0.001 to 1 mm). Simplification removes redundant collinear points. Decimal precision applies after unit conversion and scaling.
 - Output paths use only M, L and Z. Their blue strokes are guides. No tool operation, cut depth or cutter compensation is specified.
 

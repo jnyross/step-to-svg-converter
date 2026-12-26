@@ -4,7 +4,10 @@ import { StepEntity, BoundingBox } from '../types';
 // with a single space, preserving quoted strings (including doubled quotes)
 // and all original bytes. Never compile an entity reference as a regex.
 export function stepBytes(source: Uint8Array) {
+  // TextDecoder accepts a UTF-8 BOM, but the native reader expects ISO- first.
+  if (source[0] === 0xef && source[1] === 0xbb && source[2] === 0xbf) source = source.subarray(3);
   let bytes = source, quoted = false, write = 0;
+  let inData = false, start = true;
   for (let i = 0; i < source.length; i++) {
     const byte = source[i];
     if (byte === 39) quoted = !quoted;
@@ -17,6 +20,17 @@ export function stepBytes(source: Uint8Array) {
       bytes[write++] = 32;
       continue;
     }
+    // The native reader can silently skip a damaged record between two
+    // solids. Each DATA statement must start with an entity number.
+    if (start && byte > 32) {
+      start = false;
+      if (byte !== 35) {
+        const tag = String.fromCharCode(...Array.from(source.subarray(i, i + 6))).toUpperCase();
+        if (inData && tag !== 'ENDSEC') throw new Error('Invalid STEP data record.');
+        inData = tag.startsWith('DATA');
+      }
+    }
+    if (!quoted && byte === 59) start = true;
     if (!quoted && byte === 35) { // # followed by a Standard_Integer
       let id = 0;
       for (let j = i + 1; source[j] >= 48 && source[j] <= 57; j++) {

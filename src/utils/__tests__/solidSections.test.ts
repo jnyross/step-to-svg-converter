@@ -95,11 +95,45 @@ it('rejects invalid plane and tolerance inputs', () => {
   });
 }, 30000);
 
+it('retains the nominal face when inch conversion loses the last decimal places', () => {
+  withHandles(own => {
+    const half = 0.787401574803 * 25.4;
+    expect(half).toBeLessThan(20);
+    const corner = own(new oc.gp_Pnt_3(-half, -10, -5));
+    const box = own(new oc.BRepPrimAPI_MakeBox_2(corner, 2 * half, 20, 10));
+    const model = own(prepareSolid(oc, own(box.Shape())));
+    [-20, 20].forEach(position => {
+      const config = { ...xy, planeType: 'YZ' as const, position };
+      expect(extractProfile(oc, model, config).area).toBeCloseTo(200);
+      expect(() => extractProfile(oc, model, { ...config, position: position * 1.000000001 })).toThrow(/No material/);
+    });
+  });
+}, 30000);
+
 it('refuses to sample beyond the section point budget', () => {
   withHandles(own => {
     const cylinder = own(new oc.BRepPrimAPI_MakeCylinder_1(1000000, 10));
     const model = own(prepareSolid(oc, own(cylinder.Shape())));
     expect(() => extractProfile(oc, model, { ...xy, position: 5, tolerance: 0.001 })).toThrow(/too complex/);
+  });
+}, 30000);
+
+it('preserves both extrema of an oblique cylindrical section', () => {
+  withHandles(own => {
+    const cylinder = own(new oc.BRepPrimAPI_MakeCylinder_1(6, 10));
+    const model = own(prepareSolid(oc, own(cylinder.Shape())));
+    // z = 5 - ax - by on a cylinder of radius 6. The first drawing axis
+    // is the projection of world X, the second is parallel to (0, 1, -b).
+    const a = 0.4, b = 0.15;
+    for (const tolerance of [0.01, 1]) {
+      const profile = extractProfile(oc, model, {
+        ...xy, planeType: 'CUSTOM', origin: model.boundingBox.center, normal: { x: a, y: b, z: 1 }, tolerance
+      });
+      const { x, y } = profile.boundingBox.dimensions;
+      expect(x).toBeCloseTo(12 * Math.sqrt(1 + a * a / (1 + b * b)), 6);
+      expect(y).toBeCloseTo(12 * Math.hypot(Math.hypot(1, b), a * b / Math.hypot(1, b)), 6);
+      expect(profile.area).toBeCloseTo(36 * Math.PI * Math.hypot(1, a, b), 6);
+    }
   });
 }, 30000);
 
@@ -166,7 +200,12 @@ it('rejects invalid data, missing units and duplicate or touching bodies', () =>
   expect(change('(#28,#29,#30)', '(#28,#28,#29,#30)')).toThrow(/unit/);
   expect(change('.METRE.', '.GRAM.')).toThrow(/unit/);
   expect(() => load(Buffer.from(inchPair.replace('25.4,#47', '0.,#47')))).toThrow(/unit/);
+  expect(() => load(Buffer.from(inchPair.replace('LENGTH_MEASURE_WITH_UNIT', 'PLANE_ANGLE_MEASURE_WITH_UNIT'))))
+    .toThrow(/unit/);
   expect(change('.METRE.', '.BADUNIT.')).toThrow(/valid solids/);
+  expect(change('#14=DIRECTION', "#13=DIRECTION('',(0.,0.,1.));\n#14=DIRECTION")).toThrow(/valid solids/);
+  expect(change("#13=DIRECTION('',(0.,0.,1.))", "#13=DIRECTION('',(0.,0.,0.))")).toThrow(/valid solids/);
+  expect(change('ENDSEC;\nEND-ISO', "#50=UNKNOWN_BODY('',#36);\nENDSEC;\nEND-ISO")).toThrow(/valid solids/);
   expect(change('(12.,20.', '(-12.,20.')).toThrow(/overlap/);
   expect(change('(12.,20.', '(0.,20.')).toThrow(/touch/);
 }, 30000);
@@ -188,6 +227,17 @@ it('uses the STEP conversion factor and scales once on export', () => {
     const svg = exportToSvg([section], { ...DEFAULT_SVG_CONFIG, units: 'inches', scale: 0.5 });
     expect(svg).toContain('width="18.000in" height="6.000in"');
   });
+}, 30000);
+
+it('recognizes typed length measures and ignores fake unit declarations in text', () => {
+  const typed = inchPair.replace('LENGTH_MEASURE_WITH_UNIT(25.4,', 'MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),');
+  withHandles(own => {
+    const model = own(load(Buffer.from(typed)));
+    expect(model.boundingBox.dimensions.x).toBeCloseTo(36 * 25.4);
+  });
+  const wrong = typed.replace('LENGTH_MEASURE(25.4)', 'PLANE_ANGLE_MEASURE(25.4)')
+    .replace('pair.step', "fake''s #46=LENGTH_MEASURE_WITH_UNIT(25.4,#47);");
+  expect(() => load(Buffer.from(wrong))).toThrow(/unit/);
 }, 30000);
 
 it('keeps positive Z up in XZ and YZ, and normalizes signed custom offsets', () => {
@@ -222,6 +272,7 @@ it('ignores face-like comment text and oversized IDs in comments', () => {
 }, 30000);
 
 it('distinguishes comments, string data and entity IDs without changing the source', () => {
+  expect(Buffer.from(stepBytes(Buffer.from('\ufeffISO-10303-21;'))).toString()).toBe('ISO-10303-21;');
   const source = Buffer.from("/*'*/#1=NAME('a''b/*keep*/#4294967296');/*x*/#2=#1;");
   const copy = Buffer.from(source);
   expect(Buffer.from(stepBytes(source)).toString()).toBe(" #1=NAME('a''b/*keep*/#4294967296'); #2=#1;");
@@ -237,4 +288,5 @@ it('requires a complete STEP envelope before loading the kernel', () => {
   for (const damaged of [text.slice(15), text.slice(0, -20), text.replace('ENDSEC;\nEND-ISO', 'END-ISO'), text + '\0']) {
     expect(() => stepInput(Buffer.from(damaged))).toThrow(/Invalid STEP/);
   }
+  expect(() => stepInput(Buffer.from(text.replace('DATA;', 'DATA;\nBROKEN;')))).toThrow(/Invalid STEP/);
 });
