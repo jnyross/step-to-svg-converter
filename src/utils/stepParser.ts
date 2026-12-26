@@ -168,8 +168,34 @@ export const parseStepFile = async (file: File): Promise<StepFile> => {
 
 // Parse ADVANCED_FACE entities from STEP content
 export const parseAdvancedFaces = (content: string): Array<{ id: number; hasInnerBounds: boolean }> => {
+  if (!content.includes('ADVANCED_FACE')) return [];
+
   const faces = [];
-  
+  const innerBoundIds = new Set<string>();
+  const innerBoundSuffix = /\s*=\s*FACE_BOUND\s*\([^,]+,\s*#\d+\s*,\.F\./.source;
+
+  // Look ahead so overlapping declarations remain visible to the next search.
+  const boundRegex = new RegExp(`#(\\d+)(?=${innerBoundSuffix})`, 'g');
+  let scanComplete = !content.includes('FACE_BOUND');
+
+  const isInnerBound = (id: string): boolean => {
+    // Preserve the original matches and errors for malformed references.
+    if (!/^\d+$/.test(id)) {
+      return new RegExp(`#${id}${innerBoundSuffix}`).test(content);
+    }
+
+    // Resume the same scan for new IDs. Shared bounds may need only the start of the file.
+    while (!scanComplete && !innerBoundIds.has(id)) {
+      const bound = boundRegex.exec(content);
+      if (bound) {
+        innerBoundIds.add(bound[1]);
+      } else {
+        scanComplete = true;
+      }
+    }
+    return innerBoundIds.has(id);
+  };
+
   // Find all ADVANCED_FACE entities
   const faceRegex = /#(\d+)\s*=\s*ADVANCED_FACE\s*\(\s*'[^']*'\s*,\s*\(([^)]+)\)\s*/g;
   let match;
@@ -177,17 +203,12 @@ export const parseAdvancedFaces = (content: string): Array<{ id: number; hasInne
   while ((match = faceRegex.exec(content)) !== null) {
     const [, id, bounds] = match;
     
-    // Check if this face has inner boundaries (holes/pockets)
-    const boundsIds = bounds.split(',').map(b => b.trim().replace('#', ''));
     let hasInnerBounds = false;
-    
-    // Look for FACE_BOUND entities with .F. (inner boundaries)
-    boundsIds.forEach(boundId => {
-      const boundRegex = new RegExp(`#${boundId}\\s*=\\s*FACE_BOUND\\s*\\([^,]+,\\s*#\\d+\\s*,\\.F\\.`);
-      if (boundRegex.test(content)) {
-        hasInnerBounds = true;
-      }
-    });
+    // A later malformed reference can still throw after an earlier match.
+    for (const bound of bounds.split(',')) {
+      const boundId = bound.trim().replace('#', '');
+      if (isInnerBound(boundId)) hasInnerBounds = true;
+    }
     
     faces.push({
       id: parseInt(id),
