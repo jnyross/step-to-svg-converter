@@ -25,6 +25,7 @@ import {
 import { ProfileConfig } from '../types';
 
 interface ProfilePanelProps {
+  disabled?: boolean;
   config: ProfileConfig;
   onConfigChange: (config: ProfileConfig) => void;
   boundingBox?: {
@@ -37,6 +38,7 @@ interface ProfilePanelProps {
 }
 
 const ProfilePanel: React.FC<ProfilePanelProps> = ({
+  disabled,
   config,
   onConfigChange,
   boundingBox,
@@ -307,7 +309,7 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
         variant="contained"
         fullWidth
         onClick={onExtractProfile}
-        disabled={!boundingBox}
+        disabled={disabled || !boundingBox}
       >
         Extract Profile
       </Button>

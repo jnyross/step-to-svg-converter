@@ -24,6 +24,7 @@ import {
 import { SvgExportConfig, DEFAULT_SVG_CONFIG, ExtractedProfile } from '../types';
 
 interface ExportPanelProps {
+  disabled?: boolean;
   config: SvgExportConfig;
   onConfigChange: (config: SvgExportConfig) => void;
   profiles: ExtractedProfile[];
@@ -32,6 +33,7 @@ interface ExportPanelProps {
 }
 
 const ExportPanel: React.FC<ExportPanelProps> = ({
+  disabled,
   config,
   onConfigChange,
   profiles,
@@ -124,7 +126,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
           variant="contained"
           startIcon={<Download />}
           onClick={onExport}
-          disabled={profiles.length === 0 || isExporting}
+          disabled={disabled || profiles.length === 0 || isExporting}
           sx={{ minWidth: '120px' }}
         >
           {isExporting ? 'Exporting...' : 'Export SVG'}
