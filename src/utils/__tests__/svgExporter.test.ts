@@ -147,10 +147,12 @@ describe('svgExporter', () => {
       expect(svg).toBe(exportToSvg([mockProfile], configWithoutMetadata));
     });
 
-    it('should apply correct colors', () => {
+    it('uses only blue guide strokes, independent of area', () => {
       const svg = exportToSvg([mockProfile], DEFAULT_SVG_CONFIG);
       
-      expect(svg).toContain(`stroke="${DEFAULT_SVG_CONFIG.colorMapping.throughCut}"`);
+      expect(svg).toContain('class="guideLine"');
+      expect(svg).toContain('stroke="#0000FF"');
+      expect(svg).not.toMatch(/throughCut|engraving|pocket|#FF0000/i);
     });
 
     it('should apply scaling', () => {
@@ -165,7 +167,11 @@ describe('svgExporter', () => {
       const inchConfig = { ...DEFAULT_SVG_CONFIG, units: 'inches' as const };
       const svg = exportToSvg([mockProfile], inchConfig);
       
-      expect(svg).toContain('inches');
+      expect(svg).toContain('width="0.394in" height="0.394in"');
+      expect(svg).toContain('viewBox="0.000 0.000 0.394 0.394"');
+      expect(svg).not.toMatch(/(?:width|height)="[^"]*inches"/);
+      expect(Number(svg.match(/stroke-width="([^"]+)"/)?.[1]) * 25.4).toBeCloseTo(inchConfig.lineWeight);
+      expect(validateSvgForShaperOrigin(svg)).toEqual({ valid: true, errors: [], warnings: [] });
     });
 
     it('should throw error for empty profiles array', () => {
@@ -175,15 +181,81 @@ describe('svgExporter', () => {
     });
 
     it('should handle multiple profiles', () => {
-      const profiles = [mockProfile, { ...mockProfile, id: 'test-profile-2' }];
-      const svg = exportToSvg(profiles, DEFAULT_SVG_CONFIG);
-      
+      const moved = mockProfile.curves.map(c => ({ ...c, points: c.points.map(p => ({ ...p, x: p.x + 12 })) }));
+      const svg = exportToSvg([mockProfile, { ...mockProfile, curves: moved }], DEFAULT_SVG_CONFIG);
       expect(svg).toContain('profile-1');
       expect(svg).toContain('profile-2');
+      expect(svg).toContain('width="22.000mm"');
+    });
+
+    it('converts only once and refuses a precision that closes the gap', () => {
+      const curve = mockProfile.curves[0];
+      const shifted = { ...curve, points: curve.points.map(p => ({ ...p, x: p.x + 10.0004 })) };
+      const part = { ...mockProfile, curves: [curve, shifted] };
+      expect(() => exportToSvg([part], DEFAULT_SVG_CONFIG)).toThrow(/precision/);
+      const svg = exportToSvg([part], { ...DEFAULT_SVG_CONFIG, scale: 10 });
+      expect(svg).toContain('width="200.004mm"');
+      expect(svg).toContain('M 100.004 100.000');
+      const narrow = { ...curve, points: curve.points.map(p => ({ ...p, x: p.x && 1.23456 })) };
+      const scaled = exportToSvg([{ ...part, curves: [narrow] }], { ...DEFAULT_SVG_CONFIG, scale: 10 });
+      expect(scaled).toContain('width="12.346mm"');
+      expect(scaled).toContain('L 12.346 100.000');
+    });
+
+    it.each([
+      [], [{ ...mockProfile.curves[0], closed: false }],
+      [mockProfile.curves[0], mockProfile.curves[0]],
+      [{ ...mockProfile.curves[0], points: [{ x: NaN, y: 1 }, { x: 2, y: 3 }, { x: 1, y: 2 }] }],
+      [{ ...mockProfile.curves[0], points: [{ x: 0, y: 0 }, { x: 3, y: 3 }, { x: 0, y: 3 }, { x: 4, y: 0 }] }]
+    ].map(curves => ({ curves })))('rejects invalid or ambiguous contours %#', ({ curves }) => {
+      expect(() => exportToSvg([{ ...mockProfile, curves }], DEFAULT_SVG_CONFIG)).toThrow();
+    });
+
+    it.each([{ scale: 0 }, { scale: Infinity }, { precision: 2.5 }, { lineWeight: -1 }])(
+      'rejects invalid export settings %j', settings => {
+        expect(() => exportToSvg([mockProfile], { ...DEFAULT_SVG_CONFIG, ...settings })).toThrow(/scale/);
+      }
+    );
+
+    it('preserves handedness when converting upward model Y to downward SVG Y', () => {
+      const triangle = { ...mockProfile.curves[0], points: mockProfile.curves[0].points.slice(0, 3) };
+      const svg = exportToSvg([{ ...mockProfile, curves: [triangle] }], DEFAULT_SVG_CONFIG);
+      expect(svg).toContain('M 0.000 10.000 L 10.000 10.000 L 10.000 0.000 Z');
+    });
+
+    it.each([
+      { issue: 'collapses', paths: [[[0, 0.9], [0.1, 0.601], [0.3, 0]]] },
+      { issue: 'changes winding', paths: [[[0, 0.3], [0.142, 0.142], [0.2, 0]]] },
+      { issue: 'touches another path', paths: [
+        [[0, 0.9], [0.3, 0], [0, 0]], [[0.1, 0.601], [0.3, 0.9], [0.3, 0.6]]
+      ] }
+    ])('refuses a sloped path that $issue on the final decimal grid', ({ paths }) => {
+      const curves = paths.map(path => ({ ...mockProfile.curves[0], points: path.map(([x, y]) => ({ x, y })) }));
+      const part = { ...mockProfile, curves };
+      expect(() => exportToSvg([part], { ...DEFAULT_SVG_CONFIG, precision: 1 })).toThrow(/precision/);
+      expect(exportToSvg([part], DEFAULT_SVG_CONFIG).match(/<path /g)).toHaveLength(paths.length);
+    });
+
+    it('rejects adjacent segments that backtrack after rounding', () => {
+      const points = [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 2, y: 0.0004 }, { x: 0, y: 2 }];
+      const profile = { ...mockProfile, curves: [{ ...mockProfile.curves[0], points }] };
+      expect(() => exportToSvg([profile], DEFAULT_SVG_CONFIG)).toThrow(/precision/);
+      expect(exportToSvg([profile], { ...DEFAULT_SVG_CONFIG, precision: 4 })).toContain('guideLine');
+    });
+
+    it('bounds validation work even on nearly parallel runs of segments', () => {
+      const points = Array.from({ length: 2101 }, (_, y) => ({ x: y % 2, y }));
+      points.push({ x: -1, y: 2100 }, { x: -1, y: 0 });
+      const profile = { ...mockProfile, curves: [{ ...mockProfile.curves[0], points }] };
+      expect(() => exportToSvg([profile], DEFAULT_SVG_CONFIG)).toThrow(/too complex/);
     });
   });
 
   describe('validateSvgForShaperOrigin', () => {
+    it('rejects an empty drawing or zero-sized viewport', () => {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 0"></svg>';
+      expect(validateSvgForShaperOrigin(svg).errors).toEqual(['Missing SVG path data', 'Invalid SVG viewBox']);
+    });
     it('should validate correct SVG content', () => {
       const validSvg = `
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">

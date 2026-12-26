@@ -1,32 +1,37 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { BufferGeometry } from 'three';
 import App from './App';
 import { downloadSvg } from './utils/svgExporter';
+import { calculateBoundingBox } from './utils/stepParser';
+import { checkContours } from './utils/contours';
+import { sectionStepFile } from './utils/stepClient';
 
-// Load the real lazy modules before timing interactions with the file reads.
-import './utils/stepParser';
-import './utils/profileExtractor';
-
-// jsdom has no WebGL or native downloads.
+// jsdom has no Worker or WebGL. Control worker completion for the UI tests.
+// The kernel tests exercise import, preview and extraction with real solids.
 jest.mock('./components/Viewer3D', () => () => null);
-jest.mock('./utils/svgExporter', () => ({ downloadSvg: jest.fn() }));
+jest.mock('./utils/stepClient', () => ({
+  parseStepFile: (file: ReturnType<typeof box>) => file.load(),
+  sectionStepFile: jest.fn()
+}));
+jest.mock('./utils/svgExporter', () => ({
+  ...jest.requireActual('./utils/svgExporter'), downloadSvg: jest.fn()
+}));
+
+beforeEach(() => {
+  jest.mocked(sectionStepFile).mockImplementation(async ({ id, boundingBox }) => {
+    const { x, y } = boundingBox.dimensions;
+    const points = [{ x: 0, y: 0 }, { x, y: 0 }, { x, y }, { x: 0, y }];
+    const curves = [{ type: 'line' as const, closed: true, points }];
+    return { id, curves, boundingBox: checkContours(curves).boundingBox, area: x * y, length: 2 * (x + y) };
+  });
+});
 
 function box(name: string, width: number, z: number) {
-  const content = `ISO-10303-21;
-    HEADER;
-    FILE_DESCRIPTION(('Box'),'2;1');
-    FILE_NAME('box');
-    FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
-    ENDSEC;
-    DATA;
-    #1=CARTESIAN_POINT('',(0,0,${z - 5}));
-    #2=CARTESIAN_POINT('',(${width},10,${z + 5}));
-    ENDSEC;
-    END-ISO-10303-21;`;
-  return Object.assign(new File([content], name, { type: 'application/step' }), {
-    content,
-    text: jest.fn(async () => content),
-  });
+  const source = new File([], name, { type: 'application/step' });
+  const boundingBox = calculateBoundingBox([{ x: 0, y: 0, z: z - 5 }, { x: width, y: 10, z: z + 5 }]);
+  const model = { id: String(width), source, filename: name, geometry: new BufferGeometry(), boundingBox };
+  return Object.assign(source, { model, load: jest.fn(async () => model) });
 }
 
 function upload(file: File) {
@@ -38,8 +43,8 @@ function upload(file: File) {
 function holdRead(file: ReturnType<typeof box>) {
   let finish!: () => void;
   let fail!: (error: Error) => void;
-  file.text.mockReturnValueOnce(new Promise((resolve, reject) => {
-    finish = () => resolve(file.content);
+  file.load.mockReturnValueOnce(new Promise((resolve, reject) => {
+    finish = () => resolve(file.model);
     fail = reject;
   }));
   return { finish, fail };
@@ -68,7 +73,7 @@ async function checkDownload(filename: string, width: number) {
 test('a failed first upload leaves the converter empty and ready to retry', async () => {
   render(<App />);
   const invalid = box('empty.step', 12, 60);
-  invalid.text.mockResolvedValueOnce('');
+  invalid.load.mockRejectedValueOnce(new Error('Invalid STEP file format'));
   upload(invalid);
   await screen.findByText('Invalid STEP file format');
   expect(screen.queryByText('Extract Profile')).not.toBeInTheDocument();
@@ -82,7 +87,8 @@ test('a failed first upload leaves the converter empty and ready to retry', asyn
 test('a replacement starts with no profiles, even after multiple extractions', async () => {
   await loadFirstPart();
   fireEvent.click(extract());
-  await screen.findByText('2 profiles ready');
+  await screen.findByText('1 profile ready');
+  expect(sectionStepFile).toHaveBeenCalledTimes(2);
 
   upload(box('B.stp', 12, 60));
   await screen.findByText('Position (55.0 to 65.0 mm)');
@@ -94,19 +100,18 @@ test('a replacement starts with no profiles, even after multiple extractions', a
   await checkDownload('B.stp', 12);
 });
 
-test.each([1, 2])('pending or failed read %i cannot relabel the loaded part', async read => {
+test.each(['Read failed', 'Invalid geometry'])('a pending or failed import cannot relabel the part (%s)', async message => {
   await loadFirstPart();
   const next = box('B.step', 12, 60);
-  if (read === 2) next.text.mockResolvedValueOnce(next.content);
   const blocked = holdRead(next);
   upload(next);
-  await waitFor(() => expect(next.text).toHaveBeenCalledTimes(read));
+  await waitFor(() => expect(next.load).toHaveBeenCalledTimes(1));
   expect(screen.getByRole('progressbar')).toBeInTheDocument();
   expect(extract()).toBeDisabled();
   expect(exportSvg()).toBeDisabled();
 
-  blocked.fail(new Error('Read failed'));
-  await screen.findByText('Read failed');
+  blocked.fail(new Error(message));
+  await screen.findByText(message);
   expect(screen.getByText('Loaded A.step')).toBeInTheDocument();
   expect(screen.getByText('Position (15.0 to 25.0 mm)')).toBeInTheDocument();
   await checkDownload('A.step', 40);
@@ -120,7 +125,7 @@ test('an older upload finishing last cannot replace the latest part', async () =
   upload(older);
   upload(box('B.step', 12, 60));
   await screen.findByText('Position (55.0 to 65.0 mm)');
-  expect(older.text).toHaveBeenCalledTimes(1);
+  expect(older.load).toHaveBeenCalledTimes(1);
   await act(async () => { blocked.finish(); });
   expect(screen.getByText('Position (55.0 to 65.0 mm)')).toBeInTheDocument();
   fireEvent.click(extract());
@@ -136,7 +141,7 @@ test('a late failure cannot clear the loading indicator or report a stale error'
   const second = holdRead(newer);
   upload(older);
   upload(newer);
-  await waitFor(() => expect(newer.text).toHaveBeenCalled());
+  await waitFor(() => expect(newer.load).toHaveBeenCalled());
   await act(async () => { first.fail(new Error('Stale error')); });
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.getByRole('progressbar')).toBeInTheDocument();
@@ -153,4 +158,16 @@ test('reloading the same filename recenters the selected plane on the new geomet
   expect(screen.getByRole('slider')).toHaveValue('6');
   expect(screen.getByText('Show Cutting Plane')).toBeInTheDocument();
   expect(exportSvg()).toBeDisabled();
+});
+
+test('changing the plane or failing to extract it clears the previous download', async () => {
+  await loadFirstPart();
+  fireEvent.click(screen.getByText('XZ', { selector: 'button' }));
+  expect(exportSvg()).toBeDisabled();
+  expect(screen.queryByTestId('profile-preview')).not.toBeInTheDocument();
+  jest.mocked(sectionStepFile).mockRejectedValueOnce(new Error('No material at this plane.'));
+  fireEvent.click(extract());
+  await screen.findByText('No material at this plane.');
+  expect(exportSvg()).toBeDisabled();
+  expect(downloadSvg).not.toHaveBeenCalled();
 });

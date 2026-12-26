@@ -31,6 +31,9 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileUpload, disabled = false 
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
+    onDropRejected: files => {
+      alert(files.length > 1 ? 'Please upload one STEP file at a time' : 'Please upload a STEP file (.step or .stp)');
+    },
     accept: {
       'application/step': ['.step', '.stp']
     },
