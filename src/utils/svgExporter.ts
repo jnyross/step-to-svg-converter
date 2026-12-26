@@ -117,10 +117,19 @@ const generateMetadata = (
 ): string => {
   if (!config.includeMetadata) return '';
 
+  const escapedFilename = (filename || 'STEP file')
+    // Match valid UTF-16 pairs first, then replace single code units forbidden in XML 1.0.
+    .replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD]/g,
+      character => character.length === 2 ? character : '\uFFFD')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\r/g, '&#13;'); // XML parsers normalize literal carriage returns to line feeds.
+
   return `
   <metadata>
     <title>STEP to SVG Profile Export</title>
-    <description>Generated profiles from ${filename || 'STEP file'} for Shaper Origin CNC</description>
+    <description>Generated profiles from ${escapedFilename} for Shaper Origin CNC</description>
     <creator>STEP-to-SVG Converter</creator>
     <date>${new Date().toISOString()}</date>
     <profiles>${profiles.length}</profiles>
