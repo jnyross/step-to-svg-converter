@@ -7,19 +7,13 @@ import {
   Select,
   MenuItem,
   TextField,
-  Accordion,
-  AccordionSummary,
-  AccordionDetails,
   Typography,
-  Grid,
   Chip,
   Alert
 } from '@mui/material';
 import {
   Download,
-  Settings,
-  ExpandMore,
-  Palette
+  Settings
 } from '@mui/icons-material';
 import { SvgExportConfig, DEFAULT_SVG_CONFIG, ExtractedProfile } from '../types';
 
@@ -42,16 +36,6 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
 }) => {
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const handleColorChange = (colorType: keyof typeof config.colorMapping, color: string) => {
-    onConfigChange({
-      ...config,
-      colorMapping: {
-        ...config.colorMapping,
-        [colorType]: color
-      }
-    });
-  };
-
   const resetToDefaults = () => {
     onConfigChange(DEFAULT_SVG_CONFIG);
   };
@@ -60,7 +44,9 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
     <Paper 
       sx={{ 
         p: 2, 
-        height: '80px',
+        minHeight: '80px',
+        flexWrap: 'wrap',
+        gap: 2,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between'
@@ -71,6 +57,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
           {profiles.length} profile{profiles.length !== 1 ? 's' : ''} ready
         </Typography>
         
+        <Typography variant="body2">Blue guides only. Verify dimensions and assign cuts separately.</Typography>
         {profiles.length > 0 && (
           <div style={{ display: 'flex', gap: 8 }}>
             {profiles.map((profile, index) => (
@@ -105,10 +92,10 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
           label="Scale"
           type="number"
           size="small"
-          value={config.scale}
+          value={Number.isFinite(config.scale) ? config.scale : ''}
           onChange={(e) => onConfigChange({
             ...config,
-            scale: parseFloat(e.target.value) || 1.0
+            scale: parseFloat(e.target.value)
           })}
           inputProps={{ step: 0.1, min: 0.1, max: 10 }}
           sx={{ width: '100px' }}
@@ -137,7 +124,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
       {showAdvanced && (
         <Paper
           sx={{
-            position: 'absolute',
+            position: 'fixed',
             bottom: '90px',
             right: '16px',
             width: '400px',
@@ -151,69 +138,16 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
             Export Settings
           </Typography>
 
-          <Accordion>
-            <AccordionSummary expandIcon={<ExpandMore />}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Palette />
-                <Typography>Color Mapping</Typography>
-              </div>
-            </AccordionSummary>
-            <AccordionDetails>
-              <Grid container spacing={2}>
-                <Grid item xs={6}>
-                  <TextField
-                    label="Through Cut"
-                    type="color"
-                    size="small"
-                    fullWidth
-                    value={config.colorMapping.throughCut}
-                    onChange={(e) => handleColorChange('throughCut', e.target.value)}
-                  />
-                </Grid>
-                <Grid item xs={6}>
-                  <TextField
-                    label="Pocket"
-                    type="color"
-                    size="small"
-                    fullWidth
-                    value={config.colorMapping.pocket}
-                    onChange={(e) => handleColorChange('pocket', e.target.value)}
-                  />
-                </Grid>
-                <Grid item xs={6}>
-                  <TextField
-                    label="Engraving"
-                    type="color"
-                    size="small"
-                    fullWidth
-                    value={config.colorMapping.engraving}
-                    onChange={(e) => handleColorChange('engraving', e.target.value)}
-                  />
-                </Grid>
-                <Grid item xs={6}>
-                  <TextField
-                    label="Guide Line"
-                    type="color"
-                    size="small"
-                    fullWidth
-                    value={config.colorMapping.guideLine}
-                    onChange={(e) => handleColorChange('guideLine', e.target.value)}
-                  />
-                </Grid>
-              </Grid>
-            </AccordionDetails>
-          </Accordion>
-
           <div style={{ marginTop: 16 }}>
             <TextField
               label="Line Weight (mm)"
               type="number"
               size="small"
               fullWidth
-              value={config.lineWeight}
+              value={Number.isFinite(config.lineWeight) ? config.lineWeight : ''}
               onChange={(e) => onConfigChange({
                 ...config,
-                lineWeight: parseFloat(e.target.value) || 0.25
+                lineWeight: parseFloat(e.target.value)
               })}
               inputProps={{ step: 0.05, min: 0.1, max: 2.0 }}
               style={{ marginBottom: 16 }}
@@ -224,10 +158,10 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
               type="number"
               size="small"
               fullWidth
-              value={config.precision}
+              value={Number.isFinite(config.precision) ? config.precision : ''}
               onChange={(e) => onConfigChange({
                 ...config,
-                precision: parseInt(e.target.value) || 3
+                precision: parseFloat(e.target.value)
               })}
               inputProps={{ min: 1, max: 6 }}
               style={{ marginBottom: 16 }}
@@ -250,7 +184,7 @@ const ExportPanel: React.FC<ExportPanelProps> = ({
           </div>
 
           <Alert severity="info" style={{ marginBottom: 16 }}>
-            These settings optimize SVG output for Shaper Origin CNC machining.
+            A section cannot establish cut type or depth. The SVG contains blue guides only.
           </Alert>
 
           <div style={{ display: 'flex', gap: 8 }}>

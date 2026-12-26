@@ -1,425 +1,148 @@
-// 2D Profile Extraction from 3D geometry
-import * as THREE from 'three';
-import { ProfileConfig, ExtractedProfile, Curve2D, Vector2, BoundingBox2D } from '../types';
+import { Vector3 } from 'three';
+import { Curve2D, ExtractedProfile, ProfileConfig, Vector2 } from '../types';
+import type { Curve, OpenCascade, Shape } from '../types/opencascade';
+import { ambiguous, checkContours, cross, MAX_POINTS } from './contours';
+import { cuttingPlane } from './cuttingPlane';
+import { forEachShape, SolidModel, withHandles } from './stepSolid';
 
-// Create cutting plane from configuration
-export const createCuttingPlane = (config: ProfileConfig): THREE.Plane => {
-  const normal = new THREE.Vector3(config.normal.x, config.normal.y, config.normal.z);
-  normal.normalize();
-  
-  // Calculate the constant d for plane equation ax + by + cz + d = 0
-  const point = new THREE.Vector3(config.origin.x, config.origin.y, config.origin.z);
-  point.addScaledVector(normal, config.position);
-  
-  return new THREE.Plane(normal, -normal.dot(point));
-};
+function sameEndpoint(a: Vector2, b: Vector2) {
+  return Math.hypot(a.x - b.x, a.y - b.y) <= 1e-6;
+}
 
-// Find intersection points between geometry and cutting plane
-export const findIntersectionPoints = (
-  geometry: THREE.BufferGeometry, 
-  plane: THREE.Plane,
-  tolerance: number = 0.01
-): Vector2[] => {
-  const intersectionPoints: Vector2[] = [];
-  
-  if (!geometry.attributes.position) {
-    return intersectionPoints;
-  }
+const tooComplex = 'Section too complex. Use fewer solids or a larger tolerance.';
 
-  const positions = geometry.attributes.position.array;
-  const indices = geometry.index ? geometry.index.array : null;
-
-  // Process triangles
-  const processTriangle = (i1: number, i2: number, i3: number) => {
-    const v1 = new THREE.Vector3(
-      positions[i1 * 3], 
-      positions[i1 * 3 + 1], 
-      positions[i1 * 3 + 2]
-    );
-    const v2 = new THREE.Vector3(
-      positions[i2 * 3], 
-      positions[i2 * 3 + 1], 
-      positions[i2 * 3 + 2]
-    );
-    const v3 = new THREE.Vector3(
-      positions[i3 * 3], 
-      positions[i3 * 3 + 1], 
-      positions[i3 * 3 + 2]
-    );
-
-    // Check each edge for intersection with plane
-    const edges = [
-      [v1, v2],
-      [v2, v3],
-      [v3, v1]
-    ];
-
-    edges.forEach(([start, end]) => {
-      const intersection = new THREE.Vector3();
-      const line = new THREE.Line3(start, end);
-      
-      if (plane.intersectLine(line, intersection)) {
-        // Project intersection point to 2D
-        const projected = projectTo2D(intersection, plane);
-        
-        // Check for duplicates within tolerance
-        const isDuplicate = intersectionPoints.some(point => 
-          Math.abs(point.x - projected.x) < tolerance && 
-          Math.abs(point.y - projected.y) < tolerance
-        );
-        
-        if (!isDuplicate) {
-          intersectionPoints.push(projected);
-        }
-      }
-    });
-  };
-
-  // Process all triangles
-  if (indices) {
-    for (let i = 0; i < indices.length; i += 3) {
-      processTriangle(indices[i], indices[i + 1], indices[i + 2]);
+// A circular arc may start at any angle. Split it at its extrema in the
+// drawing frame, so the exported width and height include those points.
+function arcParameters(curve: Curve, u: Vector3, tolerance: number, budget: number) {
+  return withHandles(own => {
+    const circle = own(curve.Circle());
+    const frame = own(circle.Position());
+    const x = own(frame.XDirection()), y = own(frame.YDirection());
+    const project = (axis: typeof x) => u.x * axis.X() + u.y * axis.Y() + u.z * axis.Z();
+    const phase = Math.atan2(project(y), project(x));
+    const first = curve.FirstParameter(), last = curve.LastParameter();
+    const quadrant = Math.PI / 2;
+    // Chord deviation is 2r sin²(angle / 4). Keep at least 16 segments per quadrant.
+    const step = Math.min(quadrant / 16, 4 * Math.asin(Math.sqrt(Math.min(1, tolerance / (2 * circle.Radius())))));
+    if (!(step > 0 && last > first && last - first <= 2 * Math.PI + 1e-8)) throw new Error(ambiguous);
+    const start = phase + quadrant * Math.floor((first - phase) / quadrant);
+    const ends = [];
+    for (let k = 1; k <= 4; k++) {
+      const angle = start + k * quadrant;
+      if (angle > first + 1e-10 && angle < last - 1e-10) ends.push(angle);
     }
-  } else {
-    for (let i = 0; i < positions.length / 9; i++) {
-      processTriangle(i * 3, i * 3 + 1, i * 3 + 2);
+    const angles = [first];
+    for (const b of [...ends, last]) {
+      const a = angles[angles.length - 1];
+      const count = Math.ceil((b - a) / step);
+      if (angles.length + count - 1 > budget) throw new Error(tooComplex);
+      for (let j = 1; j < count; j++) angles.push(a + (b - a) * j / count);
+      angles.push(b);
     }
-  }
+    return angles;
+  });
+}
 
-  return intersectionPoints;
-};
-
-// Project 3D point to 2D plane coordinates
-export const projectTo2D = (point3d: THREE.Vector3, plane: THREE.Plane): Vector2 => {
-  // Create a local coordinate system on the plane
-  const normal = plane.normal.clone().normalize();
-  
-  // Choose two orthogonal vectors in the plane
-  let u = new THREE.Vector3();
-  let v = new THREE.Vector3();
-  
-  // Find a vector not parallel to normal
-  if (Math.abs(normal.x) < 0.9) {
-    u.set(1, 0, 0);
-  } else {
-    u.set(0, 1, 0);
-  }
-  
-  // Create orthogonal basis
-  v.crossVectors(normal, u).normalize();
-  u.crossVectors(v, normal).normalize();
-  
-  // Project point onto the plane's local coordinate system
-  return {
-    x: point3d.dot(u),
-    y: point3d.dot(v)
-  };
-};
-
-// Connect intersection points into continuous curves
-export const connectPointsToCurves = (
-  points: Vector2[], 
-  tolerance: number = 0.005
-): Curve2D[] => {
-  if (points.length < 2) return [];
-
+// Intersect the actual B-rep with an unbounded planar face. The resulting
+// material faces know their ordered outer and inner wires, including arcs.
+export function extractProfile(oc: OpenCascade, { bodies }: SolidModel, config: ProfileConfig): ExtractedProfile {
+  const { point, normal, u, v } = cuttingPlane(config);
+  const { tolerance, simplification } = config;
+  if (!(tolerance >= 0.001 && tolerance <= 1)) throw new Error('Enter a tolerance from 0.001 to 1 mm.');
+  let remaining = MAX_POINTS;
   const curves: Curve2D[] = [];
-  const usedPoints = new Set<number>();
 
-  // Simple algorithm to connect nearby points
-  for (let i = 0; i < points.length; i++) {
-    if (usedPoints.has(i)) continue;
-
-    const curve: Curve2D = {
-      type: 'line',
-      points: [points[i]],
-      closed: false
-    };
-
-    usedPoints.add(i);
-    let currentPoint = points[i];
-
-    // Find connected points
-    let foundConnection = true;
-    while (foundConnection) {
-      foundConnection = false;
-      let nearestIndex = -1;
-      let nearestDistance = Infinity;
-
-      for (let j = 0; j < points.length; j++) {
-        if (usedPoints.has(j)) continue;
-
-        const distance = Math.sqrt(
-          Math.pow(currentPoint.x - points[j].x, 2) + 
-          Math.pow(currentPoint.y - points[j].y, 2)
-        );
-
-        if (distance < tolerance && distance < nearestDistance) {
-          nearestDistance = distance;
-          nearestIndex = j;
+  function readWire(wire: Shape, face: Shape) {
+    if (!wire.Closed_1()) throw new Error(ambiguous);
+    const points: Vector2[] = [];
+    let edges = 0;
+    withHandles(own => {
+      const walk = own(new oc.BRepTools_WireExplorer_3(wire, face));
+      const readEdge = () => withHandles(take => {
+        const edge = take(walk.Current());
+        const direction = edge.Orientation_1();
+        const reverse = direction === oc.TopAbs_Orientation.TopAbs_REVERSED;
+        if (!reverse && direction !== oc.TopAbs_Orientation.TopAbs_FORWARD) throw new Error(ambiguous);
+        const curve = take(new oc.BRepAdaptor_Curve_2(edge));
+        const angles = curve.GetType() === oc.GeomAbs_CurveType.GeomAbs_Circle
+          ? arcParameters(curve, u, tolerance, remaining) : undefined;
+        const samples = angles ? undefined :
+          take(new oc.GCPnts_QuasiUniformDeflection_2(curve, tolerance, oc.GeomAbs_Shape.GeomAbs_C1));
+        if (samples && !samples.IsDone()) throw new Error(ambiguous);
+        const count = angles?.length ?? samples!.NbPoints();
+        if (count < 2) throw new Error(ambiguous);
+        remaining -= count - 1;
+        if (remaining < 0) throw new Error(tooComplex);
+        for (let i = 0; i < count; i++) {
+          const j = reverse ? count - i - 1 : i;
+          const p = angles ? curve.Value(angles[j]) : samples!.Value(j + 1);
+          const delta = new Vector3(p.X(), p.Y(), p.Z()).sub(point);
+          p.delete();
+          if (Math.abs(delta.dot(normal)) > 1e-6) throw new Error(ambiguous);
+          const xy = { x: delta.dot(u), y: delta.dot(v) };
+          // Never use curve sampling tolerance to join a gap or change topology.
+          if (!i && edges) {
+            if (!sameEndpoint(points[points.length - 1], xy)) throw new Error(ambiguous);
+          } else points.push(xy);
         }
-      }
-
-      if (nearestIndex !== -1) {
-        curve.points.push(points[nearestIndex]);
-        usedPoints.add(nearestIndex);
-        currentPoint = points[nearestIndex];
-        foundConnection = true;
-      }
-    }
-
-    // Check if curve is closed
-    if (curve.points.length > 2) {
-      const firstPoint = curve.points[0];
-      const lastPoint = curve.points[curve.points.length - 1];
-      const closingDistance = Math.sqrt(
-        Math.pow(firstPoint.x - lastPoint.x, 2) + 
-        Math.pow(firstPoint.y - lastPoint.y, 2)
-      );
-      
-      if (closingDistance < tolerance) {
-        curve.closed = true;
-        curve.points.pop(); // Remove duplicate closing point
-      }
-    }
-
-    if (curve.points.length > 1) {
-      curves.push(curve);
-    }
-  }
-
-  return curves;
-};
-
-// Simplify curves by removing redundant points
-export const simplifyCurves = (
-  curves: Curve2D[], 
-  tolerance: number = 0.005
-): Curve2D[] => {
-  return curves.map(curve => {
-    if (curve.points.length <= 2) return curve;
-
-    const simplified: Vector2[] = [curve.points[0]];
-
-    for (let i = 1; i < curve.points.length - 1; i++) {
-      const prev = curve.points[i - 1];
-      const current = curve.points[i];
-      const next = curve.points[i + 1];
-
-      // Check if current point is on the line between prev and next
-      const isCollinear = isPointOnLine(prev, current, next, tolerance);
-      
-      if (!isCollinear) {
-        simplified.push(current);
-      }
-    }
-
-    // Always include the last point
-    if (!curve.closed) {
-      simplified.push(curve.points[curve.points.length - 1]);
-    }
-
-    return {
-      ...curve,
-      points: simplified
-    };
-  });
-};
-
-// Check if point is on line between two other points
-const isPointOnLine = (
-  p1: Vector2, 
-  p2: Vector2, 
-  p3: Vector2, 
-  tolerance: number
-): boolean => {
-  // Calculate distance from point to line
-  const lineLength = Math.sqrt(
-    Math.pow(p3.x - p1.x, 2) + Math.pow(p3.y - p1.y, 2)
-  );
-  
-  if (lineLength < tolerance) return true;
-
-  const distance = Math.abs(
-    (p3.y - p1.y) * p2.x - (p3.x - p1.x) * p2.y + p3.x * p1.y - p3.y * p1.x
-  ) / lineLength;
-
-  return distance < tolerance;
-};
-
-// Calculate 2D bounding box for curves
-export const calculate2DBoundingBox = (curves: Curve2D[]): BoundingBox2D => {
-  if (curves.length === 0 || curves.every(curve => curve.points.length === 0)) {
-    return {
-      min: { x: 0, y: 0 },
-      max: { x: 0, y: 0 },
-      center: { x: 0, y: 0 },
-      dimensions: { x: 0, y: 0 }
-    };
-  }
-
-  let minX = Infinity, minY = Infinity;
-  let maxX = -Infinity, maxY = -Infinity;
-
-  curves.forEach(curve => {
-    curve.points.forEach(point => {
-      minX = Math.min(minX, point.x);
-      maxX = Math.max(maxX, point.x);
-      minY = Math.min(minY, point.y);
-      maxY = Math.max(maxY, point.y);
+        edges++;
+      });
+      for (; walk.More(); walk.Next()) readEdge();
     });
-  });
-
-  const centerX = (minX + maxX) / 2;
-  const centerY = (minY + maxY) / 2;
-
-  return {
-    min: { x: minX, y: minY },
-    max: { x: maxX, y: maxY },
-    center: { x: centerX, y: centerY },
-    dimensions: { x: maxX - minX, y: maxY - minY }
-  };
-};
-
-// Calculate profile area and perimeter
-export const calculateProfileMetrics = (curves: Curve2D[]): { area: number; length: number } => {
-  let totalLength = 0;
-  let totalArea = 0;
-
-  curves.forEach(curve => {
-    // Calculate curve length
-    for (let i = 0; i < curve.points.length - 1; i++) {
-      const p1 = curve.points[i];
-      const p2 = curve.points[i + 1];
-      totalLength += Math.sqrt(
-        Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2)
-      );
+    if (edges !== wire.NbChildren() || points.length < 4 || !sameEndpoint(points[0], points.pop()!)) {
+      throw new Error(ambiguous);
     }
-
-    // If closed curve, add closing segment
-    if (curve.closed && curve.points.length > 2) {
-      const first = curve.points[0];
-      const last = curve.points[curve.points.length - 1];
-      totalLength += Math.sqrt(
-        Math.pow(first.x - last.x, 2) + Math.pow(first.y - last.y, 2)
-      );
-
-      // Calculate area using shoelace formula for closed curves
-      let area = 0;
-      for (let i = 0; i < curve.points.length; i++) {
-        const j = (i + 1) % curve.points.length;
-        area += curve.points[i].x * curve.points[j].y;
-        area -= curve.points[j].x * curve.points[i].y;
-      }
-      totalArea += Math.abs(area) / 2;
-    }
-  });
-
-  return { area: totalArea, length: totalLength };
-};
-
-// Main profile extraction function
-export const extractProfile = (
-  geometry: THREE.BufferGeometry,
-  config: ProfileConfig
-): ExtractedProfile => {
-  console.log('Extracting profile with config:', config);
-  console.log('Geometry info:', {
-    positions: geometry.attributes.position?.count || 0,
-    indices: geometry.index?.count || 0,
-    hasPosition: !!geometry.attributes.position
-  });
-
-  // Create cutting plane
-  const plane = createCuttingPlane(config);
-  console.log('Created cutting plane:', plane);
-
-  // Find intersection points
-  const intersectionPoints = findIntersectionPoints(geometry, plane, config.tolerance);
-  console.log(`Found ${intersectionPoints.length} intersection points:`, intersectionPoints.slice(0, 5));
-
-  // If no intersections found, create a simple test profile based on bounding box
-  if (intersectionPoints.length === 0) {
-    console.log('No intersections found, creating fallback profile');
-    
-    // Get geometry bounding box
-    geometry.computeBoundingBox();
-    const bbox = geometry.boundingBox;
-    
-    if (bbox) {
-      // Extract bounding box dimensions for profile generation
-      
-      // Create a simple rectangular profile based on cutting plane orientation
-      let profilePoints: Vector2[] = [];
-      
-      if (Math.abs(config.normal.z) > 0.9) {
-        // XY plane
-        profilePoints = [
-          { x: bbox.min.x, y: bbox.min.y },
-          { x: bbox.max.x, y: bbox.min.y },
-          { x: bbox.max.x, y: bbox.max.y },
-          { x: bbox.min.x, y: bbox.max.y }
-        ];
-      } else if (Math.abs(config.normal.y) > 0.9) {
-        // XZ plane
-        profilePoints = [
-          { x: bbox.min.x, y: bbox.min.z },
-          { x: bbox.max.x, y: bbox.min.z },
-          { x: bbox.max.x, y: bbox.max.z },
-          { x: bbox.min.x, y: bbox.max.z }
-        ];
-      } else {
-        // YZ plane
-        profilePoints = [
-          { x: bbox.min.y, y: bbox.min.z },
-          { x: bbox.max.y, y: bbox.min.z },
-          { x: bbox.max.y, y: bbox.max.z },
-          { x: bbox.min.y, y: bbox.max.z }
-        ];
-      }
-      
-      const fallbackCurves: Curve2D[] = [{
-        type: 'line',
-        points: profilePoints,
-        closed: true
-      }];
-      
-      const boundingBox = calculate2DBoundingBox(fallbackCurves);
-      const { area, length } = calculateProfileMetrics(fallbackCurves);
-      
-      console.log('Created fallback profile:', { curves: fallbackCurves, boundingBox, area, length });
-      
-      return {
-        id: Date.now().toString(),
-        curves: fallbackCurves,
-        boundingBox,
-        area,
-        length
-      };
-    }
+    const contour = simplification ? points.filter((p, i) => {
+      const prev = points[(i + points.length - 1) % points.length];
+      const next = points[(i + 1) % points.length];
+      return cross(prev, p, next) !== 0 ||
+        (p.x - prev.x) * (p.x - next.x) + (p.y - prev.y) * (p.y - next.y) >= 0;
+    }) : points;
+    curves.push({ type: 'line', points: contour, closed: true });
   }
 
-  // Connect points to curves
-  let curves = connectPointsToCurves(intersectionPoints, config.tolerance);
-  console.log(`Connected into ${curves.length} curves`);
+  return withHandles(own => {
+    const origin = own(new oc.gp_Pnt_3(point.x, point.y, point.z));
+    const direction = own(new oc.gp_Dir_4(normal.x, normal.y, normal.z));
+    const plane = own(new oc.gp_Pln_3(origin, direction));
+    const make = own(new oc.BRepBuilderAPI_MakeFace_3(plane));
+    if (!make.IsDone()) throw new Error(ambiguous);
+    const tool = own(make.Face());
+    let area = 0, length = 0;
+    const height = normal.dot(point);
+    bodies.forEach(({ shape, bounds: { min, max } }) => withHandles(keep => {
+      // The projection of a box onto the normal can rule out a body. Only
+      // the solid can establish material. Use the actual limits, without
+      // growing them by the kernel's tolerance for near-coincident faces.
+      const project = (a: typeof min, b: typeof min) =>
+        normal.x * (normal.x < 0 ? b.x : a.x) +
+        normal.y * (normal.y < 0 ? b.y : a.y) +
+        normal.z * (normal.z < 0 ? b.z : a.z);
+      if (height < project(min, max) || height > project(max, min)) return;
 
-  // Simplify curves if enabled
-  if (config.simplification) {
-    curves = simplifyCurves(curves, config.tolerance);
-    console.log(`Simplified to ${curves.length} curves`);
-  }
-
-  // Calculate metrics
-  const boundingBox = calculate2DBoundingBox(curves);
-  const { area, length } = calculateProfileMetrics(curves);
-
-  console.log('Final profile:', { curves: curves.length, boundingBox, area, length });
-
-  return {
-    id: Date.now().toString(),
-    curves,
-    boundingBox,
-    area,
-    length
-  };
-};
+      const common = keep(new oc.BRepAlgoAPI_Common_3(shape, tool));
+      if (!common.IsDone()) throw new Error(ambiguous);
+      const section = keep(common.Shape());
+      const before = curves.length;
+      forEachShape(oc, section, 'TopAbs_FACE', item => withHandles(take => {
+        const face = take(oc.TopoDS.Face_1(item));
+        forEachShape(oc, face, 'TopAbs_WIRE', w => readWire(take(oc.TopoDS.Wire_1(w)), face));
+      }));
+      const surface = keep(new oc.GProp_GProps_1());
+      const boundary = keep(new oc.GProp_GProps_1());
+      const unique = keep(new oc.GProp_GProps_1());
+      oc.BRepGProp.SurfaceProperties_1(section, surface, false, false);
+      oc.BRepGProp.LinearProperties(section, boundary, false, false);
+      oc.BRepGProp.LinearProperties(section, unique, true, false);
+      const net = surface.Mass(), perimeter = boundary.Mass();
+      if (curves.length === before && net === 0 && perimeter === 0) return;
+      if (curves.length === before || !(net > 0 && perimeter > 0) ||
+          Math.abs(perimeter - unique.Mass()) > 1e-6) throw new Error(ambiguous);
+      area += net;
+      length += perimeter;
+    }));
+    const boundingBox = checkContours(curves);
+    if (!(area > 0 && length > 0 && Number.isFinite(area + length))) throw new Error(ambiguous);
+    return { id: Date.now().toString(), curves, boundingBox, area, length };
+  });
+}

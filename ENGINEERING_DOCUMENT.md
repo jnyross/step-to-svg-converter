@@ -1,5 +1,7 @@
 # STEP-to-SVG Converter: Complete Engineering Documentation
 
+> **Safety note** The examples below describe the prototype. Its sample geometry and colour rules are obsolete. Follow the [current export instructions](README.md#usage). A section alone cannot establish cut type or depth. The converter exports blue guides only.
+
 ## Table of Contents
 1. [Project Overview](#project-overview)
 2. [System Architecture](#system-architecture)

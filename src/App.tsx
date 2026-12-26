@@ -23,7 +23,7 @@ import {
   ExtractedProfile,
   DEFAULT_SVG_CONFIG 
 } from './types';
-import type { BufferGeometry } from 'three';
+import { parseStepFile, sectionStepFile } from './utils/stepClient';
 
 const theme = createTheme({
   palette: {
@@ -39,7 +39,6 @@ const theme = createTheme({
 
 interface LoadedPart {
   file: StepFile;
-  geometry: BufferGeometry;
   profiles: ExtractedProfile[];
 }
 
@@ -103,17 +102,12 @@ function App() {
   }, []);
 
   const handleFileUpload = useCallback((file: File) => runOperation('upload', async isCurrent => {
-    const { parseStepFile, extractCartesianPoints, generateDetailedGeometry } =
-      await import('./utils/stepParser');
     const stepFile = await parseStepFile(file);
-    if (!isCurrent()) return;
-
-    const content = await file.text();
-    if (!isCurrent()) return;
-    const geometry = generateDetailedGeometry(content, extractCartesianPoints(content));
-
-    // Keep the previous part intact until both reads and geometry generation succeed.
-    setPart({ file: stepFile, geometry, profiles: [] });
+    if (!isCurrent()) {
+      stepFile.geometry.dispose();
+      return;
+    }
+    setPart({ file: stepFile, profiles: [] });
     const { center } = stepFile.boundingBox;
     const positions = { XY: center.z, XZ: center.y, YZ: center.x, CUSTOM: 0 };
     setProfileConfig(prev => ({
@@ -126,10 +120,9 @@ function App() {
   const handleExtractProfile = () => {
     if (!part) return;
     runOperation('extract', async isCurrent => {
-      const { extractProfile } = await import('./utils/profileExtractor');
-      if (!isCurrent()) return;
-      const profile = extractProfile(part.geometry, profileConfig);
-      setPart({ ...part, profiles: [...part.profiles, profile] });
+      setPart({ ...part, profiles: [] });
+      const profile = await sectionStepFile(part.file, profileConfig);
+      if (isCurrent()) setPart({ ...part, profiles: [profile] });
     });
   };
 
@@ -169,7 +162,7 @@ function App() {
 
           {/* Error Display */}
           {error && (
-            <Alert severity="error" style={{ marginBottom: 16 }} onClose={() => setError(null)}>
+            <Alert data-testid="error-alert" severity="error" style={{ marginBottom: 16 }} onClose={() => setError(null)}>
               {error}
             </Alert>
           )}
@@ -183,15 +176,14 @@ function App() {
 
           {/* Main Interface */}
           {part && (
-            <Grid container spacing={2} style={{ height: 'calc(100vh - 200px)' }} data-testid="main-grid">
+            <Grid container spacing={2} data-testid="main-grid">
               {/* 3D Viewer */}
               <Grid item xs={12} md={8}>
                 <Viewer3D
-                  geometry={part.geometry}
+                  geometry={part.file.geometry}
                   boundingBox={part.file.boundingBox}
                   cuttingPlane={{
-                    position: profileConfig.position,
-                    normal: profileConfig.normal,
+                    ...profileConfig,
                     visible: showCuttingPlane
                   }}
                   renderMode={renderMode}
@@ -202,7 +194,13 @@ function App() {
               <Grid item xs={12} md={4}>
                 <ProfilePanel
                   config={profileConfig}
-                  onConfigChange={setProfileConfig}
+                  profile={part.profiles[0]}
+                  onConfigChange={config => {
+                    if (active.current) return;
+                    setProfileConfig(config);
+                    setPart({ ...part, profiles: [] });
+                    setError(null);
+                  }}
                   boundingBox={part.file.boundingBox}
                   onExtractProfile={handleExtractProfile}
                   disabled={pending !== null}

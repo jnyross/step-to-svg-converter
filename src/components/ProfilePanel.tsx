@@ -22,26 +22,26 @@ import {
   Visibility,
   VisibilityOff 
 } from '@mui/icons-material';
-import { ProfileConfig } from '../types';
+import { BoundingBox, ExtractedProfile, ProfileConfig } from '../types';
+import { generateSvgPath } from '../utils/svgExporter';
 
 interface ProfilePanelProps {
-  disabled?: boolean;
   config: ProfileConfig;
   onConfigChange: (config: ProfileConfig) => void;
-  boundingBox?: {
-    min: { x: number; y: number; z: number };
-    max: { x: number; y: number; z: number };
-  };
+  boundingBox: BoundingBox;
+  profile?: ExtractedProfile;
+  disabled?: boolean;
   onExtractProfile: () => void;
   showCuttingPlane: boolean;
   onToggleCuttingPlane: () => void;
 }
 
 const ProfilePanel: React.FC<ProfilePanelProps> = ({
-  disabled,
   config,
   onConfigChange,
   boundingBox,
+  profile,
+  disabled,
   onExtractProfile,
   showCuttingPlane,
   onToggleCuttingPlane
@@ -49,35 +49,14 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
   const [customNormal, setCustomNormal] = useState({ x: 0, y: 1, z: 0 });
 
   const handlePlaneTypeChange = (planeType: ProfileConfig['planeType']) => {
-    let normal = { x: 0, y: 1, z: 0 };
-    let defaultPosition = 0;
-
-    if (boundingBox) {
-      switch (planeType) {
-        case 'XY':
-          normal = { x: 0, y: 0, z: 1 };
-          defaultPosition = (boundingBox.min.z + boundingBox.max.z) / 2;
-          break;
-        case 'XZ':
-          normal = { x: 0, y: 1, z: 0 };
-          defaultPosition = (boundingBox.min.y + boundingBox.max.y) / 2;
-          break;
-        case 'YZ':
-          normal = { x: 1, y: 0, z: 0 };
-          defaultPosition = (boundingBox.min.x + boundingBox.max.x) / 2;
-          break;
-        case 'CUSTOM':
-          normal = customNormal;
-          break;
-      }
-    }
-
-    onConfigChange({
-      ...config,
-      planeType,
-      normal,
-      position: defaultPosition
-    });
+    const { center } = boundingBox;
+    const planes = {
+      XY: { normal: { x: 0, y: 0, z: 1 }, position: center.z },
+      XZ: { normal: { x: 0, y: 1, z: 0 }, position: center.y },
+      YZ: { normal: { x: 1, y: 0, z: 0 }, position: center.x },
+      CUSTOM: { normal: customNormal, position: 0 }
+    };
+    onConfigChange({ ...config, planeType, ...planes[planeType] });
   };
 
   const handlePositionChange = (position: number) => {
@@ -88,8 +67,6 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
   };
 
   const getPositionRange = () => {
-    if (!boundingBox) return { min: -100, max: 100 };
-    
     switch (config.planeType) {
       case 'XY':
         return { min: boundingBox.min.z, max: boundingBox.max.z };
@@ -97,15 +74,19 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
         return { min: boundingBox.min.y, max: boundingBox.max.y };
       case 'YZ':
         return { min: boundingBox.min.x, max: boundingBox.max.x };
-      default:
-        return { min: -100, max: 100 };
+      default: {
+        const { x, y, z } = boundingBox.dimensions;
+        const radius = Math.hypot(x, y, z) / 2;
+        return { min: -radius, max: radius };
+      }
     }
   };
 
   const positionRange = getPositionRange();
+  const formatPosition = (n: number) => n.toFixed(6).replace(/(\.\d*?[1-9]|\.0)0+$/, '$1');
 
   return (
-    <Paper style={{ padding: 16, height: '100%', overflow: 'auto' }}>
+    <Paper data-testid="profile-panel" style={{ padding: 16, height: '100%', overflow: 'auto' }}>
       <Typography variant="h6" gutterBottom>
         Profile Selection
       </Typography>
@@ -114,7 +95,7 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
         <Typography variant="subtitle2" gutterBottom>
           Cutting Plane Orientation
         </Typography>
-        <ButtonGroup variant="outlined" fullWidth>
+        <ButtonGroup variant="outlined" fullWidth disabled={disabled}>
           <Button
             variant={config.planeType === 'XY' ? 'contained' : 'outlined'}
             onClick={() => handlePlaneTypeChange('XY')}
@@ -138,6 +119,7 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
           </Button>
           <Button
             variant={config.planeType === 'CUSTOM' ? 'contained' : 'outlined'}
+            aria-label="Custom plane"
             onClick={() => handlePlaneTypeChange('CUSTOM')}
             style={{ minWidth: 40, height: 40 }}
           >
@@ -152,71 +134,55 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
             Custom Normal Vector
           </Typography>
           <div style={{ display: 'flex', gap: 8 }}>
-            <TextField
-              label="X"
-              type="number"
-              size="small"
-              value={customNormal.x}
-              onChange={(e) => {
-                const newNormal = { ...customNormal, x: parseFloat(e.target.value) || 0 };
-                setCustomNormal(newNormal);
-                onConfigChange({ ...config, normal: newNormal });
-              }}
-              inputProps={{ step: 0.1 } as any}
-            />
-            <TextField
-              label="Y"
-              type="number"
-              size="small"
-              value={customNormal.y}
-              onChange={(e) => {
-                const newNormal = { ...customNormal, y: parseFloat(e.target.value) || 0 };
-                setCustomNormal(newNormal);
-                onConfigChange({ ...config, normal: newNormal });
-              }}
-              inputProps={{ step: 0.1 } as any}
-            />
-            <TextField
-              label="Z"
-              type="number"
-              size="small"
-              value={customNormal.z}
-              onChange={(e) => {
-                const newNormal = { ...customNormal, z: parseFloat(e.target.value) || 0 };
-                setCustomNormal(newNormal);
-                onConfigChange({ ...config, normal: newNormal });
-              }}
-              inputProps={{ step: 0.1 } as any}
-            />
+            {(['x', 'y', 'z'] as const).map(axis => (
+              <TextField
+                key={axis}
+                disabled={disabled}
+                label={axis.toUpperCase()}
+                type="number"
+                size="small"
+                value={Number.isFinite(customNormal[axis]) ? customNormal[axis] : ''}
+                onChange={e => {
+                  const normal = { ...customNormal, [axis]: parseFloat(e.target.value) };
+                  setCustomNormal(normal);
+                  onConfigChange({ ...config, normal });
+                }}
+                inputProps={{ step: 0.1 }}
+              />
+            ))}
           </div>
         </div>
       )}
 
       <div style={{ marginBottom: 24 }}>
         <Typography variant="subtitle2" gutterBottom>
-          Position ({positionRange.min.toFixed(1)} to {positionRange.max.toFixed(1)} mm)
+          {config.planeType === 'CUSTOM' ? 'Offset from center' : 'Position'} ({formatPosition(positionRange.min)} to {formatPosition(positionRange.max)} mm)
         </Typography>
         
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
           <IconButton
+            disabled={disabled}
             onClick={() => handlePositionChange(config.position - 10)}
             size="small"
           >
             <Remove />
           </IconButton>
           <TextField
+            disabled={disabled}
             type="number"
             size="small"
-            value={config.position.toFixed(3)}
-            onChange={(e) => handlePositionChange(parseFloat(e.target.value) || 0)}
+            value={Number.isFinite(config.position) ? config.position : ''}
+            onChange={(e) => handlePositionChange(parseFloat(e.target.value))}
             inputProps={{ 
+              'aria-label': 'Plane position (mm)',
               step: 0.001,
               min: positionRange.min,
               max: positionRange.max
-            } as any}
+            }}
             style={{ width: 120 }}
           />
           <IconButton
+            disabled={disabled}
             onClick={() => handlePositionChange(config.position + 10)}
             size="small"
           >
@@ -225,13 +191,15 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
         </div>
         
         <Slider
-          value={config.position}
+          disabled={disabled}
+          aria-label="Plane coordinate"
+          value={Number.isFinite(config.position) ? config.position : positionRange.min}
           onChange={(_, value) => handlePositionChange(value as number)}
           min={positionRange.min}
           max={positionRange.max}
-          step={0.1}
+          step={0.001}
           valueLabelDisplay="auto"
-          valueLabelFormat={(value) => `${value.toFixed(1)}mm`}
+          valueLabelFormat={(value) => `${value.toFixed(3)}mm`}
         />
       </div>
 
@@ -243,22 +211,24 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
         </Typography>
         
         <TextField
+          disabled={disabled}
           label="Tolerance (mm)"
           type="number"
           size="small"
           fullWidth
-          value={config.tolerance}
+          value={Number.isFinite(config.tolerance) ? config.tolerance : ''}
           onChange={(e) => onConfigChange({
             ...config,
-            tolerance: parseFloat(e.target.value) || 0.01
+            tolerance: parseFloat(e.target.value)
           })}
-          inputProps={{ step: 0.001, min: 0.001, max: 1 } as any}
+          inputProps={{ step: 0.001, min: 0.001, max: 1 }}
           style={{ marginBottom: 16 }}
         />
         
-        <FormControl fullWidth size="small">
+        <FormControl disabled={disabled} fullWidth size="small">
           <InputLabel>Simplification</InputLabel>
           <Select
+            label="Simplification"
             value={config.simplification ? 'true' : 'false'}
             onChange={(e) => onConfigChange({
               ...config,
@@ -287,21 +257,9 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
           <Typography variant="subtitle2" gutterBottom>
             2D Profile Preview
           </Typography>
-          <div 
-            style={{ 
-              width: '100%', 
-              height: 200, 
-              backgroundColor: '#f5f5f5',
-              border: '1px solid #e0e0e0',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center'
-            }}
-          >
-            <Typography variant="body2" color="textSecondary">
-              Preview will appear here
-            </Typography>
-          </div>
+          {profile ? <ProfilePreview profile={profile} /> : (
+            <Typography variant="body2">Extract the current section to preview its guides.</Typography>
+          )}
         </CardContent>
       </Card>
 
@@ -309,12 +267,34 @@ const ProfilePanel: React.FC<ProfilePanelProps> = ({
         variant="contained"
         fullWidth
         onClick={onExtractProfile}
-        disabled={disabled || !boundingBox}
+        disabled={disabled}
       >
         Extract Profile
       </Button>
     </Paper>
   );
 };
+
+function ProfilePreview({ profile }: { profile: ExtractedProfile }) {
+  const { min, max, dimensions } = profile.boundingBox;
+  const { x, y } = dimensions;
+  const pad = Math.max(x, y) * 0.04;
+  return (
+    <div data-testid="profile-preview">
+      <svg width="100%" height="160" role="img" aria-label="Extracted section guides"
+        viewBox={`${min.x - pad} ${-max.y - pad} ${x + 2 * pad} ${y + 2 * pad}`}>
+        <g transform="scale(1 -1)" fill="none" stroke="#0000FF">
+          {profile.curves.map((curve, i) => (
+            <path key={i} d={generateSvgPath(curve, 6)} vectorEffect="non-scaling-stroke" />
+          ))}
+        </g>
+      </svg>
+      <Typography variant="body2">{x.toFixed(3)} × {y.toFixed(3)} mm</Typography>
+      <Typography variant="body2">
+        Area {profile.area.toFixed(3)} mm² · Length {profile.length.toFixed(3)} mm
+      </Typography>
+    </div>
+  );
+}
 
 export default ProfilePanel;

@@ -1,64 +1,44 @@
-// STEP File Parser with fallback implementation
-import * as THREE from 'three';
-import { StepFile, StepEntity, BoundingBox } from '../types';
+import { StepEntity, BoundingBox } from '../types';
 
-// OpenCascade.js initialization (fallback for now)
-let occt: any = null;
-
-export const initializeOpenCascade = async (): Promise<void> => {
-  // For now, use a fallback implementation without OpenCascade.js
-  // In production, this would properly initialize OpenCascade.js WASM module
-  if (!occt) {
-    occt = { initialized: true };
-  }
-};
-
-// STEP file validation
-export const validateStepFile = (content: string): boolean => {
-  // Check for required STEP file sections
-  const requiredSections = [
-    'ISO-10303-21',
-    'HEADER',
-    'FILE_DESCRIPTION',
-    'FILE_NAME',
-    'FILE_SCHEMA',
-    'ENDSEC',
-    'DATA'
-  ];
-
-  return requiredSections.every(section => 
-    content.toUpperCase().includes(section.toUpperCase())
-  );
-};
-
-// Extract CARTESIAN_POINT coordinates from STEP content
-export const extractCartesianPoints = (content: string): Array<{ id: number; x: number; y: number; z: number }> => {
-  const points: Array<{ id: number; x: number; y: number; z: number }> = [];
-  
-  // Match CARTESIAN_POINT entities with coordinates
-  const pointRegex = /#(\d+)\s*=\s*CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(([^)]+)\)\s*\)\s*;/g;
-  let match;
-
-  while ((match = pointRegex.exec(content)) !== null) {
-    const [, id, coords] = match;
-    
-    // Parse coordinates
-    const coordValues = coords.split(',').map(coord => {
-      const num = parseFloat(coord.trim());
-      return isNaN(num) ? 0 : num;
-    });
-
-    if (coordValues.length >= 3) {
-      points.push({
-        id: parseInt(id),
-        x: coordValues[0],
-        y: coordValues[1],
-        z: coordValues[2]
-      });
+// Long comment tokens can abort the bundled STEP reader. Replace comments
+// with a single space, preserving quoted strings (including doubled quotes)
+// and all original bytes. Never compile an entity reference as a regex.
+export function stepBytes(source: Uint8Array) {
+  let bytes = source, quoted = false, write = 0;
+  for (let i = 0; i < source.length; i++) {
+    const byte = source[i];
+    if (byte === 39) quoted = !quoted;
+    if (!quoted && byte === 47 && source[i + 1] === 42) { // /*
+      if (bytes === source) bytes = new Uint8Array(source);
+      i += 2;
+      while (i < source.length && !(source[i] === 42 && source[i + 1] === 47)) i++;
+      if (i === source.length) throw new Error('Unterminated STEP comment.');
+      i++;
+      bytes[write++] = 32;
+      continue;
     }
+    if (!quoted && byte === 35) { // # followed by a Standard_Integer
+      let id = 0;
+      for (let j = i + 1; source[j] >= 48 && source[j] <= 57; j++) {
+        id = id * 10 + source[j] - 48;
+        if (j - i > 10 || id > 2147483647) throw new Error('STEP entity ID exceeds the supported 32-bit range.');
+      }
+    }
+    if (bytes !== source) bytes[write] = byte;
+    write++;
   }
+  if (quoted) throw new Error('Unterminated STEP string.');
+  return bytes.subarray(0, write);
+}
 
-  return points;
+// These text helpers inspect STEP records. Geometry comes from the transferred
+// solids in stepSolid, never from unplaced construction points or face flags.
+export const validateStepFile = (content: string): boolean => {
+  // A delimiter in a product name does not complete a truncated file.
+  return /^\s*ISO-10303-21\s*;\s*HEADER\s*;/i.test(content) &&
+    /\bENDSEC\s*;\s*END-ISO-10303-21\s*;\s*$/i.test(content) &&
+    /FILE_DESCRIPTION/i.test(content) && /FILE_NAME/i.test(content) &&
+    /FILE_SCHEMA/i.test(content) && /\bDATA\b/i.test(content) && !content.includes('\0');
 };
 
 // Parse STEP entities from file content
@@ -136,163 +116,6 @@ export const calculateBoundingBox = (points: Array<{ x: number; y: number; z: nu
     center: { x: centerX, y: centerY, z: centerZ },
     dimensions: { x: maxX - minX, y: maxY - minY, z: maxZ - minZ }
   };
-};
-
-// Parse STEP file and create StepFile object
-export const parseStepFile = async (file: File): Promise<StepFile> => {
-  await initializeOpenCascade();
-  
-  const content = await file.text();
-  
-  // Validate STEP file format
-  if (!validateStepFile(content)) {
-    throw new Error('Invalid STEP file format');
-  }
-
-  // Parse entities
-  const entities = parseStepEntities(content);
-  
-  // Extract cartesian points and calculate real bounding box
-  const cartesianPoints = extractCartesianPoints(content);
-  const boundingBox = calculateBoundingBox(cartesianPoints);
-
-  return {
-    id: Date.now().toString(),
-    filename: file.name,
-    size: file.size,
-    uploadDate: new Date(),
-    entities,
-    boundingBox
-  };
-};
-
-// Parse ADVANCED_FACE entities from STEP content
-export const parseAdvancedFaces = (content: string): Array<{ id: number; hasInnerBounds: boolean }> => {
-  const faces = [];
-  
-  // Find all ADVANCED_FACE entities
-  const faceRegex = /#(\d+)\s*=\s*ADVANCED_FACE\s*\(\s*'[^']*'\s*,\s*\(([^)]+)\)\s*/g;
-  let match;
-  
-  while ((match = faceRegex.exec(content)) !== null) {
-    const [, id, bounds] = match;
-    
-    // Check if this face has inner boundaries (holes/pockets)
-    const boundsIds = bounds.split(',').map(b => b.trim().replace('#', ''));
-    let hasInnerBounds = false;
-    
-    // Look for FACE_BOUND entities with .F. (inner boundaries)
-    boundsIds.forEach(boundId => {
-      const boundRegex = new RegExp(`#${boundId}\\s*=\\s*FACE_BOUND\\s*\\([^,]+,\\s*#\\d+\\s*,\\.F\\.`);
-      if (boundRegex.test(content)) {
-        hasInnerBounds = true;
-      }
-    });
-    
-    faces.push({
-      id: parseInt(id),
-      hasInnerBounds
-    });
-  }
-  
-  return faces;
-};
-
-// Create detailed geometry from STEP file data
-export const generateDetailedGeometry = (content: string, points: Array<{ x: number; y: number; z: number }>): THREE.BufferGeometry => {
-  if (points.length === 0) {
-    return new THREE.BoxGeometry(1, 1, 1);
-  }
-
-  const bbox = calculateBoundingBox(points);
-  const { dimensions, center } = bbox;
-  
-  // Parse faces to understand the geometry better
-  const faces = parseAdvancedFaces(content);
-  const facesWithPockets = faces.filter(f => f.hasInnerBounds);
-  
-  console.log(`Found ${faces.length} faces, ${facesWithPockets.length} with inner boundaries (pockets)`);
-  
-  // Create geometry to represent the part more accurately
-  
-  // Main solid body
-  const mainGeometry = new THREE.BoxGeometry(
-    Math.max(dimensions.x, 0.1),
-    Math.max(dimensions.y, 0.1), 
-    Math.max(dimensions.z, 0.1)
-  );
-  mainGeometry.translate(center.x, center.y, center.z);
-  
-  // If there are inner boundaries (pockets), create a more complex shape
-  if (facesWithPockets.length > 0) {
-    // Create a shape with approximated pockets
-    const vertices: number[] = [];
-    
-    // Extract key points to create a more detailed mesh
-    const sortedPoints = points.sort((a, b) => a.z - b.z);
-    const topPoints = sortedPoints.filter(p => Math.abs(p.z - bbox.max.z) < 1);
-    const bottomPoints = sortedPoints.filter(p => Math.abs(p.z - bbox.min.z) < 1);
-    
-    // Create vertices for top and bottom faces
-    
-    // Bottom face vertices
-    bottomPoints.forEach(point => {
-      vertices.push(point.x, point.y, point.z);
-    });
-    
-    // Top face vertices  
-    topPoints.forEach(point => {
-      vertices.push(point.x, point.y, point.z);
-    });
-    
-    // Create a more detailed geometry
-    if (vertices.length >= 6) {
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-      
-      // Simple triangulation for demonstration
-      if (vertices.length >= 9) {
-        const triangles = [];
-        // Create simple triangular faces
-        for (let i = 0; i < Math.min(vertices.length / 3 - 2, 12); i += 3) {
-          triangles.push(i, i + 1, i + 2);
-        }
-        
-        if (triangles.length > 0) {
-          geometry.setIndex(triangles);
-        }
-      }
-      
-      geometry.computeVertexNormals();
-      return geometry;
-    }
-  }
-  
-  return mainGeometry;
-};
-
-// Generate Three.js geometry from STEP file points
-export const generateThreeJSGeometry = (points: Array<{ x: number; y: number; z: number }>): THREE.BufferGeometry => {
-  return generateDetailedGeometry('', points);
-};
-
-// Load STEP file geometry using OpenCascade.js
-export const loadStepGeometry = async (stepFile: StepFile): Promise<THREE.BufferGeometry> => {
-  await initializeOpenCascade();
-  
-  // Extract points from the STEP file content
-  // Note: This is a simplified approach. Real implementation would use OpenCascade.js
-  // to parse the full B-Rep structure and generate proper mesh geometry
-  
-  // For demonstration, we'll generate geometry from the bounding box
-  const cartesianPoints = stepFile.entities
-    .filter(entity => entity.type === 'CARTESIAN_POINT')
-    .map(entity => {
-      // This is a simplified extraction - real implementation would be more robust
-      return { x: 0, y: 0, z: 0 }; // Placeholder
-    });
-
-  return generateThreeJSGeometry(cartesianPoints);
 };
 
 // Supported STEP entities as per PRD

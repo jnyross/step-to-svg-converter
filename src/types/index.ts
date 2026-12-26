@@ -35,9 +35,8 @@ export interface StepEntity {
 export interface StepFile {
   id: string;
   filename: string;
-  size: number;
-  uploadDate: Date;
-  entities: StepEntity[];
+  source: File;
+  geometry: import('three').BufferGeometry;
   boundingBox: BoundingBox;
 }
 
@@ -64,34 +63,18 @@ export interface ExtractedProfile {
   length: number;
 }
 
-export interface ColorMapping {
-  throughCut: string;
-  pocket: string;
-  engraving: string;
-  guideLine: string;
-}
-
 export interface SvgExportConfig {
   units: 'mm' | 'inches';
   scale: number;
-  colorMapping: ColorMapping;
   lineWeight: number;
   precision: number;
   includeMetadata: boolean;
 }
 
 // Default configurations
-export const DEFAULT_COLOR_MAPPING: ColorMapping = {
-  throughCut: '#FF0000',
-  pocket: '#0000FF',
-  engraving: '#00FF00',
-  guideLine: '#000000'
-};
-
 export const DEFAULT_SVG_CONFIG: SvgExportConfig = {
   units: 'mm',
   scale: 1.0,
-  colorMapping: DEFAULT_COLOR_MAPPING,
   lineWeight: 0.25,
   precision: 3,
   includeMetadata: true

@@ -35,7 +35,7 @@ This is a React + TypeScript application that converts STEP CAD files to SVG pro
 
 **Core Processing Pipeline:**
 1. **File Upload** (`src/components/FileUpload.tsx`) - Handles STEP file validation and upload
-2. **STEP Parsing** (`src/utils/stepParser.ts`) - Parses ISO 10303-21 STEP entities using OpenCascade.js
+2. **STEP Parsing** (`src/utils/stepSolid.ts`) - Transfers and validates solids in the OpenCascade.js worker
 3. **3D Visualization** (`src/components/Viewer3D.tsx`) - Three.js rendering with cutting plane preview
 4. **Profile Extraction** (`src/utils/profileExtractor.ts`) - Generates 2D cross-sections from 3D geometry
 5. **SVG Export** (`src/utils/svgExporter.ts`) - Creates Shaper Origin-compatible SVG files
@@ -48,11 +48,12 @@ This is a React + TypeScript application that converts STEP CAD files to SVG pro
 
 **Data Flow:**
 ```
-STEP File → StepFile object → Three.js Geometry → ProfileConfig → ExtractedProfile → SVG Export
+STEP File → Validated solids → Plane intersection → ExtractedProfile → SVG guides
+                           ↘ Preview mesh → Three.js viewer
 ```
 
 **Important Type Definitions:**
-- `StepFile` - Parsed STEP file with entities and bounding box
+- `StepFile` - Source file, worker model ID, preview geometry and bounding box
 - `ProfileConfig` - Cutting plane configuration (XY/XZ/YZ/custom)
 - `ExtractedProfile` - 2D curves with metrics (area, length)
 - `SvgExportConfig` - Export settings with Shaper Origin color coding
@@ -75,14 +76,14 @@ Supported entities per ISO 10303-21:
 
 ## Shaper Origin SVG Requirements
 
-- **Color Coding:** Through-cut (red #FF0000), Pocket (blue #0000FF), Engraving (green #00FF00), Guide (black #000000)
+- Export unfilled blue guide strokes (#0000FF) only. A section cannot establish operation or depth. See [Shaper's cut type encoding](https://support.shapertools.com/hc/en-us/articles/115002721473-cut-type-encoding).
 - **Units:** Millimeters or inches with proper scaling
 - **Line Weights:** 0.1-2.0mm optimal range
 - **Path Commands:** Use M, L, Z only (avoid curves for compatibility)
 
 ## Development Notes
 
-- **OpenCascade.js Integration:** Currently uses placeholder implementations - production would require full OpenCascade.js WASM integration
+- OpenCascade.js runs in a dedicated worker. Keep the display mesh independent of section calculations.
 - **Performance Targets:** <10s for 50MB files, <30s processing, 60fps 3D rendering
 - **Browser Support:** Chrome 90+, Firefox 88+, Safari 14+ with WebGL 1.0
 - **Memory Limits:** <2GB for typical parts
