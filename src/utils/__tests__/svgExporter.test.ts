@@ -1,8 +1,5 @@
-import { 
-  generateSvgPath, 
-  exportToSvg, 
-  validateSvgForShaperOrigin 
-} from '../svgExporter';
+import { MAX_POINTS } from '../contours';
+import { downloadSvg, generateSvgPath, exportToSvg, validateSvgForShaperOrigin } from '../svgExporter';
 import { ExtractedProfile, DEFAULT_SVG_CONFIG } from '../../types';
 
 describe('svgExporter', () => {
@@ -29,6 +26,16 @@ describe('svgExporter', () => {
     area: 100,
     length: 40
   };
+
+  it('an empty export fails before creating a download', () => {
+    const click = jest.spyOn(HTMLAnchorElement.prototype, 'click');
+    try {
+      expect(() => downloadSvg([], DEFAULT_SVG_CONFIG)).toThrow(/export/i);
+      expect(click).not.toHaveBeenCalled();
+    } finally {
+      click.mockRestore();
+    }
+  });
 
   describe('generateSvgPath', () => {
     it('should generate correct SVG path for open curve', () => {
@@ -205,6 +212,7 @@ describe('svgExporter', () => {
     it.each([
       [], [{ ...mockProfile.curves[0], closed: false }],
       [mockProfile.curves[0], mockProfile.curves[0]],
+      [{ ...mockProfile.curves[0], points: [{ x: 0, y: 0 }, { x: 2, y: 2 }, { x: 0, y: 2 }, { x: 2, y: 0 }] }],
       [{ ...mockProfile.curves[0], points: [{ x: NaN, y: 1 }, { x: 2, y: 3 }, { x: 1, y: 2 }] }],
       [{ ...mockProfile.curves[0], points: [{ x: 0, y: 0 }, { x: 3, y: 3 }, { x: 0, y: 3 }, { x: 4, y: 0 }] }]
     ].map(curves => ({ curves })))('rejects invalid or ambiguous contours %#', ({ curves }) => {
@@ -243,6 +251,20 @@ describe('svgExporter', () => {
       expect(exportToSvg([profile], { ...DEFAULT_SVG_CONFIG, precision: 4 })).toContain('guideLine');
     });
 
+    it('keeps disjoint triangles even when their extents overlap', () => {
+      const curve = mockProfile.curves[0];
+      const a = { ...curve, points: [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 0, y: 3 }] };
+      const b = { ...curve, points: [{ x: 4, y: 4 }, { x: 4, y: 2 }, { x: 2, y: 4 }] };
+      const svg = exportToSvg([{ ...mockProfile, curves: [a, b] }], DEFAULT_SVG_CONFIG);
+      expect(svg.match(/<path /g)).toHaveLength(2);
+    });
+
+    it('rejects oversized outlines before converting them', () => {
+      const points = Array.from({ length: MAX_POINTS + 1 }, (_, x) => ({ x, y: x % 2 }));
+      const curve = { ...mockProfile.curves[0], points };
+      expect(() => exportToSvg([{ ...mockProfile, curves: [curve] }], DEFAULT_SVG_CONFIG)).toThrow(/too complex/);
+    });
+
     it('bounds validation work even on nearly parallel runs of segments', () => {
       const points = Array.from({ length: 2101 }, (_, y) => ({ x: y % 2, y }));
       points.push({ x: -1, y: 2100 }, { x: -1, y: 0 });
@@ -252,6 +274,17 @@ describe('svgExporter', () => {
   });
 
   describe('validateSvgForShaperOrigin', () => {
+    it('a millimetre stroke in an inch document is already a physical width', () => {
+      const guide = generateSvgPath({ type: 'line', closed: false, points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] });
+      expect(guide).toBe('M 0.000 0.000 L 1.000 1.000');
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1in" viewBox="0 0 1 1">
+        <path d="${guide}" stroke="#0000ff" stroke-width="0.25mm"/></svg>`;
+      expect(validateSvgForShaperOrigin(svg).warnings).toEqual([]);
+      expect(validateSvgForShaperOrigin(svg.replace('0.25mm', '0.25')).warnings).toEqual([
+        expect.stringMatching(/Line weight/),
+      ]);
+    });
+
     it('rejects an empty drawing or zero-sized viewport', () => {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 0"></svg>';
       expect(validateSvgForShaperOrigin(svg).errors).toEqual(['Missing SVG path data', 'Invalid SVG viewBox']);

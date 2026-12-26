@@ -62,6 +62,24 @@
     "cypress": "^14.4.1"
   },
   "jest": {
+    "moduleNameMapper": {
+      "^three$": "three/build/three.cjs"
+    },
+    "transform": {
+      "^.+\\.(js|jsx|mjs|cjs|ts|tsx)$": [
+        "babel-jest",
+        {
+          "presets": [["react-app", { "runtime": "automatic" }]],
+          "plugins": ["./jest.assets.cjs"],
+          "babelrc": false,
+          "configFile": false
+        }
+      ]
+    },
+    "transformIgnorePatterns": [
+      "[/\\\\]node_modules[/\\\\](?!three[/\\\\]examples[/\\\\]jsm[/\\\\]|opencascade\\.js[/\\\\]dist[/\\\\]opencascade\\.wasm\\.js$).+\\.(js|jsx|mjs|cjs|ts|tsx)$",
+      "^.+\\.module\\.(css|sass|scss)$"
+    ],
     "collectCoverageFrom": [
       "src/**/*.{ts,tsx}",
       "!src/**/*.d.ts",

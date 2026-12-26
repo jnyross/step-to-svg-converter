@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { readFileSync } from 'fs';
-import { runInNewContext } from 'vm';
+import { Vector3 } from 'three';
 import type { OpenCascade, Owned, Shape } from '../../types/opencascade';
 import { DEFAULT_SVG_CONFIG, ProfileConfig, Vector2 } from '../../types';
 import { cuttingPlane } from '../cuttingPlane';
@@ -12,6 +12,7 @@ import { exportToSvg } from '../svgExporter';
 
 type Builder = Owned & { Shape(): Shape };
 let oc: OpenCascade & {
+  TopoDS_Shape: new () => Shape;
   BRepPrimAPI_MakeBox_2: new (point: Owned, x: number, y: number, z: number) => Builder;
   BRepPrimAPI_MakeCone_1: new (base: number, top: number, height: number) => Builder;
   BRepPrimAPI_MakeCylinder_1: new (radius: number, height: number) => Builder;
@@ -36,10 +37,7 @@ const xy: ProfileConfig = {
 };
 
 beforeAll(async () => {
-  // CRA's Jest runner cannot import the package's ES module. Load the same
-  // pinned Emscripten factory and WASM locally, without a server or a mock.
-  const js = readFileSync(require.resolve('opencascade.js/dist/opencascade.wasm.js'), 'utf8');
-  const initialize = runInNewContext(js.replace('export default opencascade;', 'opencascade;'));
+  const initialize = require('opencascade.js/dist/opencascade.wasm.js').default;
   const wasmBinary = readFileSync(require.resolve('opencascade.js/dist/opencascade.wasm.wasm'));
   oc = await initialize({ wasmBinary, print() {}, printErr() {} });
 }, 60000);
@@ -335,3 +333,76 @@ it('requires a complete STEP envelope before loading the kernel', () => {
   }
   expect(() => stepInput(Buffer.from(text.replace('DATA;', 'DATA;\nBROKEN;')))).toThrow(/Invalid STEP/);
 });
+
+it('orients all box preview triangles outwards, including reversed faces', () => {
+  withBox(model => {
+    const { indices, vertices } = previewMesh(oc, model);
+    const vertex = (i: number) => new Vector3().fromArray(vertices, 3 * indices[i]);
+    expect(indices.length).toBeGreaterThan(0);
+    expect(indices.length % 3).toBe(0);
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = vertex(i), b = vertex(i + 1), c = vertex(i + 2);
+      expect(b.sub(a).cross(c.sub(a)).dot(a)).toBeGreaterThan(0);
+    }
+  });
+});
+
+it('keeps neighbouring bodies whose bounding boxes overlap without material contact', () => {
+  const diagonal = pair.toString().replaceAll('(12.,20.', '(-2.,30.');
+  withHandles(own => {
+    const part = own(load(Buffer.from(diagonal)));
+    const section = extractProfile(oc, part, { ...xy, position: -30 });
+    expect(section.curves).toHaveLength(2);
+    expect(section.area).toBeCloseTo(72 * Math.PI);
+    expect(section.boundingBox.dimensions).toEqual({ x: 22, y: 22 });
+  });
+});
+
+it('rejects a malformed exchange, units without a shape and a 2D context', () => {
+  const data = pair.toString();
+  const header = data.slice(0, data.indexOf('#1='));
+  const units = data.slice(data.indexOf('#27='), data.indexOf('#35='));
+  const read = (text: string) => () => load(Buffer.from(text));
+  expect(read(data.replace('ISO-10303-21;', 'ISO-10303-21 INVALID;'))).toThrow(/Invalid STEP/);
+  expect(read(header + units + 'ENDSEC;\nEND-ISO-10303-21;')).toThrow(/valid solids/);
+  expect(read(data.replace('CONTEXT(3)', 'CONTEXT(2)'))).toThrow(/unit/);
+  expect(read(inchPair.replace('25.4,#47', '25.4,#29'))).toThrow(/unit/);
+});
+
+it('refuses a null shape, a face or an inside-out solid in place of a closed volume', () => {
+  withBox(({ bodies: [{ shape }] }) => withHandles(own => {
+    const empty = own(new oc.TopoDS_Shape());
+    expect(() => prepareSolid(oc, empty)).toThrow(/valid solids/);
+    const faces = own(new oc.TopExp_Explorer_2(shape, oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE));
+    const face = own(faces.Current());
+    expect(() => prepareSolid(oc, face)).toThrow(/valid solids/);
+    const insideOut = own((shape as Shape & { Reversed(): Shape }).Reversed());
+    expect(() => prepareSolid(oc, insideOut)).toThrow(/valid solids/);
+  }));
+});
+
+it('retains the corner section when both horizontal normal components are negative', () => {
+  withBox(box => {
+    // x + y = -25 clips a 5√2 by 10 mm rectangle from the box.
+    const plane = { ...xy, planeType: 'CUSTOM' as const, normal: { x: -1, y: -1, z: 0 } };
+    const section = extractProfile(oc, box, { ...plane, position: 25 / Math.sqrt(2) });
+    expect(section.area).toBeCloseTo(50 * Math.sqrt(2));
+    expect(section.length).toBeCloseTo(20 + 10 * Math.sqrt(2));
+    expect(() => extractProfile(oc, box, { ...plane, position: 31 / Math.sqrt(2) })).toThrow(/No material/);
+  });
+});
+
+it('traces a parabolic cut parallel to the side of a cone', () => {
+  withHandles(own => {
+    const cone = own(new oc.BRepPrimAPI_MakeCone_1(6, 2, 10));
+    const part = own(prepareSolid(oc, own(cone.Shape())));
+    // r = 6 - 0.4z. Intersecting x = 0.4z - 1 gives y² = 35 - 4z.
+    const slant = Math.hypot(1, 0.4);
+    const section = extractProfile(oc, part, {
+      ...xy, planeType: 'CUSTOM', normal: { x: 1, y: 0, z: -0.4 }, position: -1 / slant
+    });
+    const area = 35 ** 1.5 * slant / 3;
+    expect(section.area).toBeCloseTo(area, 5);
+    expect(Math.abs(polygonArea(section.curves[0].points) - area)).toBeLessThan(section.length * xy.tolerance);
+  });
+}, 30000);
