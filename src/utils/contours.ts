@@ -11,6 +11,7 @@ export function cross(a: Vector2, b: Vector2, c: Vector2) {
 // A shared seam (e.g. at the bottom of a pocket) must not become two paths.
 export function checkContours(curves: Curve2D[]) {
   const segments: { a: Vector2; b: Vector2; from: number; to: number; minX: number; maxX: number }[] = [];
+  const winding: number[] = [];
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const { points, closed } of curves) {
     if (!closed || points.length < 3) throw new Error(ambiguous);
@@ -34,6 +35,7 @@ export function checkContours(curves: Curve2D[]) {
       segments.push({ a, b, from: start + i, to: start + next, minX: Math.min(a.x, b.x), maxX: Math.max(a.x, b.x) });
     }
     if (!area || !Number.isFinite(area)) throw new Error(ambiguous);
+    winding.push(Math.sign(area));
   }
   if (!segments.length) throw new Error('No material at this plane. Move it inside a solid.');
 
@@ -53,9 +55,10 @@ export function checkContours(curves: Curve2D[]) {
     }
   }
 
-  return {
+  const boundingBox = {
     min: { x: minX, y: minY }, max: { x: maxX, y: maxY },
     center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 },
     dimensions: { x: maxX - minX, y: maxY - minY }
   };
+  return { boundingBox, winding };
 }

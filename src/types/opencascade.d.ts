@@ -9,6 +9,13 @@ interface Point extends Owned {
 interface Conic extends Owned {
   Position(): Owned & { XDirection(): Point; YDirection(): Point };
 }
+export interface Bezier {
+  NbPoles(): number;
+  Pole(index: number): Point;
+  Weight(index: number): number;
+  Segment(first: number, last: number): void;
+}
+interface KnotArray extends Owned { Value(index: number): number }
 export interface Curve extends Owned {
   GetType(): EnumValue;
   FirstParameter(): number;
@@ -16,6 +23,8 @@ export interface Curve extends Owned {
   Value(parameter: number): Point;
   Circle(): Conic & { Radius(): number };
   Ellipse(): Conic & { MajorRadius(): number; MinorRadius(): number };
+  BSpline(): Handle<unknown>;
+  Bezier(): Handle<Bezier>;
 }
 export interface Shape extends Owned {
   clone(): Shape;
@@ -111,14 +120,16 @@ export interface OpenCascade {
   BRepBuilderAPI_MakeFace_3: new (plane: Owned) => Owned & { IsDone(): boolean; Face(): Shape };
   BRepAlgoAPI_Common_3: new (solid: Shape, plane: Shape) => Owned & { IsDone(): boolean; Shape(): Shape };
   BRepTools_WireExplorer_3: new (wire: Shape, face: Shape) => Explorer;
-  GeomAbs_CurveType: { GeomAbs_Circle: EnumValue; GeomAbs_Ellipse: EnumValue };
+  GeomAbs_CurveType: Record<'GeomAbs_Line' | 'GeomAbs_Circle' | 'GeomAbs_Ellipse' |
+    'GeomAbs_Hyperbola' | 'GeomAbs_Parabola' | 'GeomAbs_BSplineCurve' | 'GeomAbs_BezierCurve', EnumValue>;
   BRepAdaptor_Curve_2: new (edge: Shape) => Curve;
-  GeomAbs_Shape: { GeomAbs_C1: EnumValue };
-  GCPnts_QuasiUniformDeflection_2: new (curve: Owned, deflection: number, continuity: EnumValue) =>
-    Owned & { IsDone(): boolean; NbPoints(): number; Value(index: number): Point };
+  GCPnts_AbscissaPoint: { Length_3(curve: Curve, tolerance: number): number };
+  TColStd_Array1OfReal_2: new (lower: number, upper: number) => KnotArray;
+  GeomConvert_BSplineCurveToBezierCurve_2: new (curve: Handle<unknown>, first: number, last: number, tolerance: number) =>
+    Owned & { NbArcs(): number; Knots(values: KnotArray): void; Arc(index: number): Handle<Bezier> };
   GProp_GProps_1: new () => Properties;
   BRepGProp: {
-    SurfaceProperties_1(shape: Shape, props: Properties, skipShared: boolean, mesh: boolean): void;
+    SurfaceProperties_2(shape: Shape, props: Properties, epsilon: number, skipShared: boolean): number;
     LinearProperties(shape: Shape, props: Properties, skipShared: boolean, mesh: boolean): void;
     VolumeProperties_1(shape: Shape, props: Properties, closed: boolean, skipShared: boolean, mesh: boolean): void;
   };

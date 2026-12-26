@@ -23,7 +23,7 @@ beforeEach(() => {
     const { x, y } = boundingBox.dimensions;
     const points = [{ x: 0, y: 0 }, { x, y: 0 }, { x, y }, { x: 0, y }];
     const curves = [{ type: 'line' as const, closed: true, points }];
-    return { id, curves, boundingBox: checkContours(curves), area: x * y, length: 2 * (x + y) };
+    return { id, curves, boundingBox: checkContours(curves).boundingBox, area: x * y, length: 2 * (x + y) };
   });
 });
 

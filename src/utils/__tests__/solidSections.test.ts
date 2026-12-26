@@ -3,6 +3,8 @@ import { readFileSync } from 'fs';
 import { runInNewContext } from 'vm';
 import type { OpenCascade, Owned, Shape } from '../../types/opencascade';
 import { DEFAULT_SVG_CONFIG, ProfileConfig, Vector2 } from '../../types';
+import { cuttingPlane } from '../cuttingPlane';
+import { edgeParameters } from '../curveSampling';
 import { extractProfile } from '../profileExtractor';
 import { stepBytes } from '../stepParser';
 import { prepareSolid, readSolid, previewMesh, SolidModel, stepInput, withHandles } from '../stepSolid';
@@ -13,6 +15,11 @@ let oc: OpenCascade & {
   BRepPrimAPI_MakeBox_2: new (point: Owned, x: number, y: number, z: number) => Builder;
   BRepPrimAPI_MakeCone_1: new (base: number, top: number, height: number) => Builder;
   BRepPrimAPI_MakeCylinder_1: new (radius: number, height: number) => Builder;
+  BRepPrimAPI_MakeTorus_1: new (major: number, minor: number) => Builder;
+  TColgp_Array1OfPnt_2: new (first: number, last: number) => Owned & { SetValue(i: number, p: Owned): void };
+  Geom_BezierCurve_1: new (points: Owned) => object;
+  Handle_Geom_Curve_2: new (curve: object) => Owned;
+  GeomAdaptor_Curve_2: new (handle: Owned) => import('../../types/opencascade').Curve;
   BRepAlgoAPI_Cut_3: new (solid: Shape, tool: Shape) => Builder;
 };
 const pair = readFileSync('cypress/fixtures/pair.step');
@@ -137,6 +144,41 @@ it('preserves both extrema of an oblique cylindrical section', () => {
   });
 }, 30000);
 
+it('retains both lobes when the midpoint of a cubic lies on the chord', () => {
+  withHandles(own => {
+    const poles = own(new oc.TColgp_Array1OfPnt_2(1, 4));
+    [0, 30, -30, 0].forEach((y, i) => poles.SetValue(i + 1, own(new oc.gp_Pnt_3(10 * i, y, 0))));
+    const handle = own(new oc.Handle_Geom_Curve_2(new oc.Geom_BezierCurve_1(poles)));
+    const curve = own(new oc.GeomAdaptor_Curve_2(handle));
+    const { u, v } = cuttingPlane(xy);
+    const parameters = edgeParameters(oc, curve, u, v, 0.01, 500);
+    const heights = parameters.map(t => 90 * t * (1 - t) * (1 - 2 * t));
+    expect(Math.max(...heights)).toBeCloseTo(5 * Math.sqrt(3), 2);
+    expect(Math.min(...heights)).toBeCloseTo(-5 * Math.sqrt(3), 2);
+    expect(() => edgeParameters(oc, curve, u, v, 0.01, 4)).toThrow(/too complex/);
+  });
+});
+
+it('samples oblique torus sections on both sides and rejects tangential contact', () => {
+  withHandles(own => {
+    const torus = own(new oc.BRepPrimAPI_MakeTorus_1(9, 3));
+    const model = own(prepareSolid(oc, own(torus.Shape())));
+    const config = { ...xy, planeType: 'CUSTOM' as const, normal: { x: 1, y: 1, z: 1 } };
+    const { u, v } = cuttingPlane(config);
+    const section = extractProfile(oc, model, config);
+    expect(section.curves).toHaveLength(2);
+    for (const { points } of section.curves) {
+      const deviations = points.map((a, i) => {
+        const b = points[(i + 1) % points.length];
+        const p = u.clone().multiplyScalar((a.x + b.x) / 2).addScaledVector(v, (a.y + b.y) / 2);
+        return Math.abs(Math.hypot(Math.hypot(p.x, p.y) - 9, p.z) - 3);
+      });
+      expect(Math.max(...deviations)).toBeLessThan(config.tolerance);
+    }
+    expect(() => extractProfile(oc, model, { ...xy, position: 3 })).toThrow(/No material/);
+  });
+}, 30000);
+
 it('subtracts holes and rejects a shared floor without inferring operation or depth', () => {
   withBox(box => withHandles(own => {
     const tool = own(new oc.BRepPrimAPI_MakeCylinder_1(3, 10));
@@ -253,6 +295,9 @@ it('keeps positive Z up in XZ and YZ, and normalizes signed custom offsets', () 
         expect(svg).toContain(point);
       }
     }
+    const offAxis = extractProfile(oc, part, { ...config, planeType: 'YZ', position: 3 });
+    expect(offAxis.boundingBox.dimensions.x).toBeCloseTo(2 * Math.sqrt(27), 6);
+    expect(offAxis.boundingBox.dimensions.y).toBeCloseTo(7.5, 6);
     const oblique = extractProfile(oc, part, {
       ...config, planeType: 'CUSTOM', position: 2, normal: { x: 0, y: 0, z: -4 }
     });

@@ -223,6 +223,19 @@ describe('svgExporter', () => {
       expect(svg).toContain('M 0.000 10.000 L 10.000 10.000 L 10.000 0.000 Z');
     });
 
+    it.each([
+      { issue: 'collapses', paths: [[[0, 0.9], [0.1, 0.601], [0.3, 0]]] },
+      { issue: 'changes winding', paths: [[[0, 0.3], [0.142, 0.142], [0.2, 0]]] },
+      { issue: 'touches another path', paths: [
+        [[0, 0.9], [0.3, 0], [0, 0]], [[0.1, 0.601], [0.3, 0.9], [0.3, 0.6]]
+      ] }
+    ])('refuses a sloped path that $issue on the final decimal grid', ({ paths }) => {
+      const curves = paths.map(path => ({ ...mockProfile.curves[0], points: path.map(([x, y]) => ({ x, y })) }));
+      const part = { ...mockProfile, curves };
+      expect(() => exportToSvg([part], { ...DEFAULT_SVG_CONFIG, precision: 1 })).toThrow(/precision/);
+      expect(exportToSvg([part], DEFAULT_SVG_CONFIG).match(/<path /g)).toHaveLength(paths.length);
+    });
+
     it('rejects adjacent segments that backtrack after rounding', () => {
       const points = [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 2, y: 0.0004 }, { x: 0, y: 2 }];
       const profile = { ...mockProfile, curves: [{ ...mockProfile.curves[0], points }] };

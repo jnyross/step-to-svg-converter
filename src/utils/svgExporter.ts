@@ -1,6 +1,6 @@
 // SVG Export functionality optimized for Shaper Origin
 import { ExtractedProfile, SvgExportConfig, Curve2D } from '../types';
-import { checkContours } from './contours';
+import { ambiguous, checkContours } from './contours';
 
 // Generate SVG path data from 2D curves
 export const generateSvgPath = (curve: Curve2D, precision: number = 3): string => {
@@ -78,7 +78,7 @@ export const exportToSvg = (
 
   // Move the drawing to the origin and flip the vertical axis for SVG.
   // Convert *before* rounding. Verify the coordinates that will actually ship.
-  const source = checkContours(profiles.flatMap(profile => profile.curves));
+  const { boundingBox: source, winding } = checkContours(profiles.flatMap(profile => profile.curves));
   const unit = units === 'mm' ? 'mm' : 'in';
   const mmPerUnit = unit === 'mm' ? 1 : 25.4;
   const factor = scale / mmPerUnit;
@@ -89,9 +89,22 @@ export const exportToSvg = (
       x: convert(p.x - source.min.x), y: convert(source.max.y - p.y)
     }))
   })));
-  const { dimensions } = checkContours(groups.flat());
-  const width = dimensions.x.toFixed(precision);
-  const height = dimensions.y.toFixed(precision);
+  // Verify on the decimal grid: binary fractions can make an exactly
+  // collinear path such as (0,0), (0.1,0.3), (0.3,0.9) appear to enclose area.
+  const grid = 10 ** precision;
+  const ticks = (value: number) => {
+    const n = Math.round(value * grid);
+    if (!Number.isSafeInteger(n) || n / grid !== value) throw new Error(ambiguous);
+    return n;
+  };
+  const drawing = checkContours(groups.flat().map(curve => ({
+    ...curve, points: curve.points.map(p => ({ x: ticks(p.x), y: ticks(p.y) }))
+  })));
+  // The vertical flip must reverse every loop. Rounding must not flip one back.
+  if (drawing.winding.some((sign, i) => sign === winding[i])) throw new Error(ambiguous);
+  const { dimensions } = drawing.boundingBox;
+  const width = (dimensions.x / grid).toFixed(precision);
+  const height = (dimensions.y / grid).toFixed(precision);
   const zero = (0).toFixed(precision);
 
   // The same outline can describe a blind recess or a through-hole. A blue,
