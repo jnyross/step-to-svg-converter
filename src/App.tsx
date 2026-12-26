@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import { 
   ThemeProvider, 
   createTheme, 
@@ -23,7 +23,7 @@ import {
   ExtractedProfile,
   DEFAULT_SVG_CONFIG 
 } from './types';
-import * as THREE from 'three';
+import type { BufferGeometry } from 'three';
 
 const theme = createTheme({
   palette: {
@@ -37,15 +37,26 @@ const theme = createTheme({
   },
 });
 
+interface LoadedPart {
+  file: StepFile;
+  geometry: BufferGeometry;
+  profiles: ExtractedProfile[];
+}
+
+const failureMessages = {
+  upload: 'Failed to process STEP file',
+  extract: 'Failed to extract profile',
+  export: 'Failed to export SVG'
+};
+
+type Operation = keyof typeof failureMessages;
+
 function App() {
-  // State management
-  const [stepFile, setStepFile] = useState<StepFile | null>(null);
-  const [geometry, setGeometry] = useState<THREE.BufferGeometry | undefined>();
-  const [boundingBox, setBoundingBox] = useState<any>();
-  const [isLoading, setIsLoading] = useState(false);
+  const [part, setPart] = useState<LoadedPart | null>(null);
+  const [pending, setPending] = useState<Operation | null>(null);
+  const active = useRef<symbol | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [profiles, setProfiles] = useState<ExtractedProfile[]>([]);
-  const [isExporting, setIsExporting] = useState(false);
+  const isLoading = pending === 'upload' || pending === 'extract';
   
   // 3D Viewer state
   const [renderMode] = useState<'wireframe' | 'solid' | 'translucent'>('solid');
@@ -64,89 +75,71 @@ function App() {
   // Export configuration
   const [exportConfig, setExportConfig] = useState<SvgExportConfig>(DEFAULT_SVG_CONFIG);
 
-  // File upload handler
-  const handleFileUpload = useCallback(async (file: File) => {
-    setIsLoading(true);
+  // Dropzone may deliver another accepted file before the disabled state renders.
+  // Only the latest operation may publish a result, report an error or unlock the UI.
+  const runOperation = useCallback(async (
+    operation: Operation,
+    work: (isCurrent: () => boolean) => Promise<void>
+  ) => {
+    if (active.current && operation !== 'upload') return;
+    const token = Symbol(operation);
+    active.current = token;
+    const isCurrent = () => active.current === token;
+    setPending(operation);
     setError(null);
-    
+
     try {
-      // Import parseStepFile and related functions
-      const { parseStepFile, extractCartesianPoints, generateDetailedGeometry } = 
-        await import('./utils/stepParser');
-      
-      // Parse the actual STEP file
-      const stepFileObj = await parseStepFile(file);
-      setStepFile(stepFileObj);
-      
-      // Extract cartesian points for geometry generation
-      const fileContent = await file.text();
-      const cartesianPoints = extractCartesianPoints(fileContent);
-      
-      // Generate Three.js geometry from parsed STEP data with face information
-      const parsedGeometry = generateDetailedGeometry(fileContent, cartesianPoints);
-      setGeometry(parsedGeometry);
-      
-      setBoundingBox(stepFileObj.boundingBox);
-      
-      // Update profile config with real bounding box
-      setProfileConfig(prev => ({
-        ...prev,
-        position: stepFileObj.boundingBox.center.z,
-        origin: stepFileObj.boundingBox.center
-      }));
-      
+      await work(isCurrent);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to process STEP file');
-      console.error('STEP file parsing error:', err);
+      if (!isCurrent()) return;
+      setError(err instanceof Error ? err.message : failureMessages[operation]);
+      console.error(failureMessages[operation], err);
     } finally {
-      setIsLoading(false);
+      if (isCurrent()) {
+        active.current = null;
+        setPending(null);
+      }
     }
   }, []);
 
-  // Profile extraction handler
-  const handleExtractProfile = useCallback(async () => {
-    if (!stepFile || !geometry) return;
-    
-    setIsLoading(true);
-    try {
-      // Import profile extraction functionality
-      const { extractProfile } = await import('./utils/profileExtractor');
-      
-      // Extract 2D profile from the geometry using current cutting plane configuration
-      const extractedProfile = extractProfile(geometry, profileConfig);
-      
-      setProfiles(prev => [...prev, extractedProfile]);
-      
-      console.log('Profile extracted successfully:', extractedProfile);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to extract profile');
-      console.error('Profile extraction error:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [stepFile, geometry, profileConfig]);
+  const handleFileUpload = useCallback((file: File) => runOperation('upload', async isCurrent => {
+    const { parseStepFile, extractCartesianPoints, generateDetailedGeometry } =
+      await import('./utils/stepParser');
+    const stepFile = await parseStepFile(file);
+    if (!isCurrent()) return;
 
-  // SVG export handler
-  const handleExport = useCallback(async () => {
-    if (profiles.length === 0) return;
-    
-    setIsExporting(true);
-    try {
-      // Import SVG export functionality
+    const content = await file.text();
+    if (!isCurrent()) return;
+    const geometry = generateDetailedGeometry(content, extractCartesianPoints(content));
+
+    // Keep the previous part intact until both reads and geometry generation succeed.
+    setPart({ file: stepFile, geometry, profiles: [] });
+    const { center } = stepFile.boundingBox;
+    const positions = { XY: center.z, XZ: center.y, YZ: center.x, CUSTOM: 0 };
+    setProfileConfig(prev => ({
+      ...prev,
+      position: positions[prev.planeType],
+      origin: center
+    }));
+  }), [runOperation]);
+
+  const handleExtractProfile = () => {
+    if (!part) return;
+    runOperation('extract', async isCurrent => {
+      const { extractProfile } = await import('./utils/profileExtractor');
+      if (!isCurrent()) return;
+      const profile = extractProfile(part.geometry, profileConfig);
+      setPart({ ...part, profiles: [...part.profiles, profile] });
+    });
+  };
+
+  const handleExport = () => {
+    if (!part?.profiles.length) return;
+    runOperation('export', async isCurrent => {
       const { downloadSvg } = await import('./utils/svgExporter');
-      
-      // Export profiles to SVG file
-      const filename = stepFile?.filename || 'profile';
-      downloadSvg(profiles, exportConfig, filename);
-      
-      console.log('SVG export completed successfully');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to export SVG');
-      console.error('SVG export error:', err);
-    } finally {
-      setIsExporting(false);
-    }
-  }, [profiles, exportConfig, stepFile]);
+      if (isCurrent()) downloadSvg(part.profiles, exportConfig, part.file.filename);
+    });
+  };
 
   return (
     <ThemeProvider theme={theme}>
@@ -159,6 +152,11 @@ function App() {
             <Typography variant="h6" component="div" style={{ flexGrow: 1 }}>
               STEP to SVG Converter for Shaper Origin
             </Typography>
+            {part && (
+              <Typography noWrap title={part.file.filename}>
+                Loaded {part.file.filename}
+              </Typography>
+            )}
           </Toolbar>
         </AppBar>
 
@@ -166,7 +164,7 @@ function App() {
         <Container maxWidth={false} style={{ flexGrow: 1, paddingTop: 16, paddingBottom: 16 }}>
           {/* File Upload */}
           <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 16 }}>
-            <FileUpload onFileUpload={handleFileUpload} disabled={isLoading} />
+            <FileUpload onFileUpload={handleFileUpload} disabled={pending !== null} />
           </div>
 
           {/* Error Display */}
@@ -184,13 +182,13 @@ function App() {
           )}
 
           {/* Main Interface */}
-          {stepFile && (
+          {part && (
             <Grid container spacing={2} style={{ height: 'calc(100vh - 200px)' }} data-testid="main-grid">
               {/* 3D Viewer */}
               <Grid item xs={12} md={8}>
                 <Viewer3D
-                  geometry={geometry}
-                  boundingBox={boundingBox}
+                  geometry={part.geometry}
+                  boundingBox={part.file.boundingBox}
                   cuttingPlane={{
                     position: profileConfig.position,
                     normal: profileConfig.normal,
@@ -205,8 +203,9 @@ function App() {
                 <ProfilePanel
                   config={profileConfig}
                   onConfigChange={setProfileConfig}
-                  boundingBox={boundingBox}
+                  boundingBox={part.file.boundingBox}
                   onExtractProfile={handleExtractProfile}
+                  disabled={pending !== null}
                   showCuttingPlane={showCuttingPlane}
                   onToggleCuttingPlane={() => setShowCuttingPlane(!showCuttingPlane)}
                 />
@@ -216,13 +215,14 @@ function App() {
         </Container>
 
         {/* Export Panel */}
-        {stepFile && (
+        {part && (
           <ExportPanel
             config={exportConfig}
             onConfigChange={setExportConfig}
-            profiles={profiles}
+            profiles={part.profiles}
             onExport={handleExport}
-            isExporting={isExporting}
+            disabled={isLoading}
+            isExporting={pending === 'export'}
           />
         )}
       </div>
